@@ -270,7 +270,7 @@ def test_lots_and_the_position_limit_set_in_the_morning_hold_all_day():
 
 # 當天的設定記錄讀不到時的那一則：第二行是原因（每種情況不同），其餘逐字
 def _settings_lost(rest_of_today: str, how: str) -> list[str]:
-    return [f"【要你處理】PTS 今天第一次啟動時的設定記錄讀不到，今天其餘時間{rest_of_today}",
+    return [f"PTS 今天第一次啟動時的設定記錄讀不到，今天其餘時間{rest_of_today}",
             "改設定最快下一個交易日才生效，今天第一次啟動時的自動下單開關卻查不到。為了不在今天中途"
             f"改成真的下單，只有部位檔裡已經有今天的真實成交才照常自動下單。{how}",
             "每次進場口數、加碼上限照這一次讀到的設定檔。下一個交易日照設定檔正常啟動，不必處理；"

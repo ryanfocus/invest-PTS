@@ -18,7 +18,8 @@
 ## 委託出事（ticket 07）
 
 分界線是「單有沒有送出去」（規格第 41、50、51 條）。不管哪一種，**今天都不再進場**，
-發一則告警，盤中程式照樣跑到 13:20（原始行情繼續記）：
+盤中程式照樣跑到 13:20（原始行情繼續記）。要你動手的發一則告警；「委託送出去了，但…」在出場
+程式會用序號查、或券商會當沖強平時只寫 log（`_Trading._report_fill_unknown`）：
 
   * **委託沒有送出去**（`OrderFailed`：被拒、憑證、回報連線斷了，或送單前部位檔就寫不進去）：
     確定沒有部位，部位檔維持送單前的樣子。不再進場是因為同一個原因下一分鐘還在，否則每分鐘
@@ -27,7 +28,7 @@
     單出去了沒有，分不清就是可能有部位）：部位檔是「不確定」，出場程式看到就不自動平倉。
   * **部位還在**，部位檔卻沒記到（ticket 06 的 `_FillNotOnFile`）。
 
-三則告警用固定的說法開頭，使用者一眼分得出是哪一種（`messages`）。
+三種告警用固定的說法開頭，使用者一眼分得出是哪一種（`messages`）。
 
 **每一筆進場單送出之前，部位檔先記成「不確定」**（`_Orders.enter`，ticket 09）：送出去之後、
 成交寫進部位檔之前盤中程式被硬性中止的話，重啟後的盤中程式與 13:25 的出場程式都看得到「今天
@@ -36,8 +37,8 @@
 
 「今天不再進場」寫成檔（停止進場記錄，`stop_path`），告警之前先寫：盤中程式當掉被重啟
 （規格第 48 條）之後看到它，照樣不進場、不再告警。只放在記憶體的話，被拒的單會在重啟後
-再送一次、再告警一次。部位檔記著「不確定」卻沒有停止進場記錄，就是送單的那一輪來不及告警：
-重啟後的這一輪替它告警（`_Trading.report_uncertain_entry_left_by_last_run`）。
+再送一次、再告警一次。部位檔記著「不確定」卻沒有停止進場記錄，就是送單的那一輪來不及處理：
+重啟後的這一輪替它補上（`_Trading.report_uncertain_entry_left_by_last_run`：告警或只寫 log，同上）。
 
 使用者也會盤中寫它：收工指令（`tools/stop_today.py`，規格第 61 條）。所以每個時鐘事件都看一次
 （`_Trading.look_for_stop_record`），看到就不再進場、取消等待中的突破進場，寫下確認記錄
@@ -850,8 +851,8 @@ class _Trading:
         # （`_fill_unknown`）；委託被拒（`_not_sent`）、成交寫不進部位檔（`_not_on_file`）
         # 時也打開。打開時寫下停止進場記錄（`_stop`），重啟後照樣不進場。
         self._stopped = record is not None and record.status == position_file.UNCERTAIN
-        # 部位檔記著一筆不確定的進場單，卻沒有停止進場記錄：送出那筆委託的那一輪在告警之前就停了
-        # （送單前記下「不確定」之後被硬性中止，`_Orders.enter`）。這一輪替它告警
+        # 部位檔記著一筆不確定的進場單，卻沒有停止進場記錄：送出那筆委託的那一輪在處理它之前就停了
+        # （送單前記下「不確定」之後被硬性中止，`_Orders.enter`）。這一輪替它補上
         # （`report_uncertain_entry_left_by_last_run`）。
         self._unannounced: position_file.PositionRecord | None = None
         if self._stopped:
@@ -894,8 +895,8 @@ class _Trading:
         return self._stopped
 
     def report_uncertain_entry_left_by_last_run(self, now: datetime) -> None:
-        """重啟前那一輪送出進場單之後、告警之前就停了：替它發「委託送出去了，但…」的告警
-        （規格第 50 條），並寫下停止進場記錄——之後再重啟就不再講一次。
+        """重啟前那一輪送出進場單之後、告警之前就停了：替它補上「委託送出去了，但…」（規格第 50 條；
+        要你了結時才發 Discord，`_report_fill_unknown`），並寫下停止進場記錄——之後再重啟就不再講一次。
 
         每個事件都可以呼叫，只有第一次會做事：`now` 要用這一輪第一個事件的時間（啟動時還沒有
         任何時間，見模組說明「時間」），所以不在啟動時發。"""
@@ -908,9 +909,8 @@ class _Trading:
         self._stop(now, f"委託 {u.order_seq or '（沒有序號）'} 送出去了，但不知道成交幾口：{why}")
         logger.error("今天稍早送出的委託 %s（%d 口）不知道成交幾口，送出它的那一輪沒來得及告警",
                      u.order_seq or "（沒有序號）", u.requested_lots)
-        self.say(messages.fill_unknown(
-            at=now, on_file=record, lots=u.requested_lots, order_seq=u.order_seq,
-            known_filled=u.known_filled, reason=why, file_error=None))
+        self._report_fill_unknown(now, record, lots=u.requested_lots, order_seq=u.order_seq,
+                                  known_filled=u.known_filled, reason=why, file_error=None)
 
     def rsi(self, today: list[indicators.ClosedBar]) -> float | None:
         if self.history is None:
@@ -1088,13 +1088,14 @@ class _Trading:
             reason=str(exc), held_lots=self.position.lots if self.position else 0))
 
     def _fill_unknown(self, decision: strategy.Enter, exc: _Uncertain, now: datetime) -> None:
-        """委託送出去了，但不知道成交幾口：部位檔已記成「不確定」。今天不再進場、告警。
+        """委託送出去了，但不知道成交幾口：部位檔已記成「不確定」。今天不再進場；要你了結時
+        告警（`_report_fill_unknown`），否則只寫 log。
 
         不再進場，是因為帳上的口數從這一刻起不知道：部位不虧、加碼上限都算不了
         （規格第 50 條）。盤中程式照樣跑到收工，原始行情繼續記。
 
-        停止進場記錄寫在告警之前：重啟後看到它，就知道這一則已經發過
-        （`report_uncertain_entry_left_by_last_run` 不再發）。
+        停止進場記錄寫在告警之前：重啟後看到它，就知道這一筆已經處理過
+        （`report_uncertain_entry_left_by_last_run` 不再處理）。
         """
         self._stop(now, f"委託 {exc.order_seq or '（沒有序號）'} 送出去了，"
                         f"但不知道成交幾口：{exc}")
@@ -1106,9 +1107,29 @@ class _Trading:
         else:
             logger.error("這筆的序號寫不進部位檔，檔裡是送單前記下的「不確定」：%s",
                          exc.file_error)
-        self.say(messages.fill_unknown(
-            at=now, on_file=exc.on_file, lots=exc.requested_lots, order_seq=exc.order_seq,
-            known_filled=exc.known_filled, reason=str(exc), file_error=exc.file_error))
+        self._report_fill_unknown(now, exc.on_file, lots=exc.requested_lots,
+                                  order_seq=exc.order_seq, known_filled=exc.known_filled,
+                                  reason=str(exc), file_error=exc.file_error)
+
+    def _report_fill_unknown(self, now: datetime, on_file: position_file.PositionRecord, *,
+                             lots: int, order_seq: str, known_filled: int, reason: str,
+                             file_error: str | None) -> None:
+        """「委託送出去了，但…」：要你了結時發 Discord（`handoff.Handoff.needs_you`，規格第 50 條），
+        否則只寫 log。`on_file` 是部位檔裡的那一份（出場程式只認它），其餘照 `messages.fill_unknown`。
+
+        只寫 log 的兩種，都是在那之前沒有要你做的事，發了只是一則叫你等、不要自己平的訊息：
+          * 微台、有委託序號（`Who.EXIT_LOOKS_UP`）：13:25 的出場程式用序號查，查到全部成交就照常
+            平倉、不發訊息；查不到才發一則寫明要平幾口的。
+          * 大台、小台（`Who.BROKER`）：券商 13:30 當沖強平帳上全部的；13:25 的出場程式看到「不確定」
+            會發一則，請你 13:30 之後到券商 APP 確認。
+        """
+        h = handoff.decide(on_file, at=now, exit_done=False)
+        if not h.needs_you:
+            logger.warning("不發 Discord：%s", h.who.value)
+            return
+        self.say(messages.fill_unknown(at=now, on_file=on_file, h=h, lots=lots,
+                                       order_seq=order_seq, known_filled=known_filled,
+                                       reason=reason, file_error=file_error))
 
     def _not_on_file(self, exc: _FillNotOnFile, now: datetime) -> None:
         """成交了、部位檔卻沒記到：告警（「部位還在」），今天不再進場。

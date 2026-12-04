@@ -70,6 +70,36 @@ def test_who_closes_what_is_left(on_file, at, exit_done, who, passed):
     assert (answer.who, answer.passed) == (who, passed)
 
 
+#            盤中程式講的時候的部位檔                 這一刻                         → 發不發
+YOURS = {
+    "有序號的微台進場：13:25 先查，不發":  (_record(uncertain=ENTRY_WITH_SEQ), _at("10:00"), False),
+    "大台：券商當沖強平，不發":            (_record(product=TX_CODE, uncertain=ENTRY_WITH_SEQ),
+                                            _at("10:00"), False),
+    "沒有序號的微台進場：查不了，發":      (_record(uncertain=ENTRY_NO_SEQ), _at("10:00"), True),
+    "結算日 13:30 之後才重啟、沒有序號：交易所了結，發":
+                                           (_record(day=SETTLEMENT_DAY, uncertain=ENTRY_NO_SEQ),
+                                            _at("13:35", SETTLEMENT_DAY), True),
+}
+
+
+@pytest.mark.parametrize("on_file, at, yours", YOURS.values(), ids=YOURS.keys())
+def test_the_intraday_alert_is_sent_only_when_nobody_else_will_close_it(on_file, at, yours):
+    """盤中那則「委託送出去了，但…」（規格第 50 條）：出場程式會查、或券商會強平的時候沒有要你做的
+    事，只寫 log；沒有人會替你了結的時候才發。"""
+    assert handoff.decide(on_file, at=at, exit_done=False).needs_you is yours
+
+
+def test_the_wording_for_closing_it_yourself_is_never_used_when_the_broker_closes_it():
+    """「委託送出去了，但…」寫的是「出場程式不會平、沒有當沖強平、請自行平」。大台用上這段話的話，
+    你照著平一次、券商 13:30 再強平一次，就是反向新倉：寧可不發。"""
+    on_file = _record(product=TX_CODE, uncertain=ENTRY_WITH_SEQ)
+    h = handoff.decide(on_file, at=_at("10:00"), exit_done=False)
+    with pytest.raises(ValueError):
+        messages.fill_unknown(at=_at("10:00"), on_file=on_file, h=h, lots=2,
+                              order_seq=ENTRY_WITH_SEQ.order_seq, known_filled=1,
+                              reason="回報斷了", file_error=None)
+
+
 def test_the_micro_deadline_is_the_day_session_close_but_1330_on_the_settlement_day():
     """出場程式停止送單、告警叫人在幾點前平，看的是同一個時刻。"""
     assert handoff.deadline(_record()) == _at("13:45")
@@ -110,23 +140,14 @@ def test_every_log_that_holds_pts_fills_is_listed():
         "exit-20261109.log", "stop-20261109.log"]
 
 
-# --- 說法也照這個答案：13:25 之後不叫人等 13:25，結算日 13:30 之後不叫人在 13:30 前平 ---
-
-
-def test_an_intraday_alert_after_1325_does_not_say_wait_for_1325():
-    """盤中程式 13:25 之後才重啟，替上一輪補發「委託送出去了，但…」（`report_uncertain_entry_left_by_last_run`）：
-    出場程式已經起來了，它要是查不到已經發了 Discord。"""
-    on_file = _record(uncertain=ENTRY_WITH_SEQ)
-    text = messages.fill_unknown(at=_at("13:40"), on_file=on_file, lots=2,
-                                 order_seq=ENTRY_WITH_SEQ.order_seq, known_filled=1,
-                                 reason="重啟", file_error=None)
-    assert "不必現在處理" not in text
-    assert "13:25 起由出場程式用委託序號查這筆、查到全部成交就平倉。" in text
+# --- 說法也照這個答案：結算日 13:30 之後不叫人在 13:30 前平 ---
 
 
 def test_an_intraday_alert_after_1330_on_the_settlement_day_says_the_exchange_settles_it():
     on_file = _record(day=SETTLEMENT_DAY, uncertain=ENTRY_NO_SEQ)
-    text = messages.fill_unknown(at=_at("13:35", SETTLEMENT_DAY), on_file=on_file, lots=1,
+    at = _at("13:35", SETTLEMENT_DAY)
+    text = messages.fill_unknown(at=at, on_file=on_file,
+                                 h=handoff.decide(on_file, at=at, exit_done=False), lots=1,
                                  order_seq="", known_filled=0, reason="重啟", file_error=None)
     assert "13:30 前" not in text
     assert "近月 13:30 已經停止交易，不能再平" in text

@@ -306,7 +306,7 @@ def test_once_an_unconfirmed_entry_is_handed_over_running_again_sends_nothing():
 def test_an_uncertain_micro_entry_confirmed_by_the_lookup_is_closed_as_usual():
     """盤中程式留下一筆不確定的進場單（委託序號有記下）。13:25 先用序號查券商紀錄：這筆 1 口
     全部成交 @ 45160。補進部位檔、回到已確認，照常平掉 PTS 全部的 4 口，不打擾人。
-    盤中那則告警請使用者等到 13:25、不要自己平，靠的就是這一步。"""
+    盤中遇到這種不確定只寫 log、不叫使用者動手，靠的就是這一步。"""
     _on_file(status="UNCERTAIN", uncertain=_uncertain("ENTRY"))
     broker, sent, _ = _run(fill_queries=[FillQuery(lots=1, avg_price=45160.0)])
     assert broker.queries == [("2315609990003", DAY, 1)]

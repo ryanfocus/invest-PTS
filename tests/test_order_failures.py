@@ -5,7 +5,7 @@
   * **委託沒有送出去**（`OrderFailed`：被拒、憑證、回報連線斷了…）：確定沒有部位。
     今天不再進場，告警只發一次，附上原因。
   * **委託送出去了，但不知道成交幾口**（`FillUnknown`，以及送單時任何意外）：可能有部位。
-    部位檔記成「不確定」，今天不再進場，告警請人看帳戶。
+    部位檔記成「不確定」，今天不再進場；要你自己了結的（出場程式查不了）才告警。
 
 和 test_live_orders 一樣只看三種外部效果：送出的委託、發出的訊息、部位檔。
 劇本 `rally("08:45", 8)` 讓條件 1 從 08:50 起每分鐘都成立——第一筆之後還送不送，
@@ -144,11 +144,13 @@ def test_a_rejection_after_earlier_fills_leaves_them_on_file_as_confirmed():
 # --- 委託送出去了，但不知道成交幾口（規格第 50 條前半）---
 
 
-def test_an_order_sent_without_a_fill_report_is_on_file_as_uncertain_and_ends_entries():
+def test_an_order_sent_without_a_fill_report_is_on_file_as_uncertain_and_ends_entries_quietly():
     """08:50 的委託送出去了，30 秒內等不到它結束。它可能已經成交：部位檔記成「不確定」，
-    寫明是哪一筆進場單、委託幾口、已知至少成交幾口——出場程式靠這個狀態不自動平倉，
-    人工對帳靠那個序號。帳上口數不知道，部位不虧、加碼上限都算不了，今天不再進場。
-    微台沒有當沖強平，出場程式這次也不平，所以告警直接講：微台要你自己平。"""
+    寫明是哪一筆進場單、委託幾口、已知至少成交幾口——出場程式靠這個狀態不盲目平倉，13:25 用
+    那個序號向券商查。帳上口數不知道，部位不虧、加碼上限都算不了，今天不再進場。
+
+    不發 Discord，只寫 log（規格第 50 條）：13:25 查到全部成交就照常平倉，查不到才發一則寫明
+    要平幾口。在那之前沒有要你做的事，這時發的話只會是一則叫你等、不要自己平的訊息。"""
     broker, sent = _run(_all_morning(), order_errors=[
         FillUnknown("30 秒內沒等到委託 2315610000001 結束", order_seq="2315610000001")])
 
@@ -166,20 +168,13 @@ def test_an_order_sent_without_a_fill_report_is_on_file_as_uncertain_and_ends_en
         "uncertain": {"stage": "ENTRY", "order_seq": "2315610000001",
                       "requested_lots": 1, "known_filled": 0},
     }
-    assert sent == [
-        "【要你處理】PTS 委託送出去了，但不知道成交幾口\n"
-        "這次：買進微台 1 口（委託序號 2315610000001）\n"
-        "原因：30 秒內沒等到委託 2315610000001 結束\n"
-        "部位檔已記為「不確定」：盤中程式今天不再進場。\n"
-        "微台不必現在處理：13:25 的出場程式會先用委託序號向券商查這筆成交了幾口，查到全部成交就照常平倉（賣出微台 1 口）；查不到確定的口數會發一則 Discord，寫明要平幾口。在那之前不要自己平：不然 13:25 會再平一次，開出反向新倉。\n"
-        "2026/11/09 08:50:00",
-    ]
+    assert sent == []
 
 
-def test_an_uncertain_order_after_earlier_fills_keeps_them_and_says_what_is_known():
+def test_an_uncertain_order_after_earlier_fills_keeps_them_and_leaves_them_to_the_broker():
     """重啟前已經有小台多單 2 口。這一筆委託 2 口，回報只看到 1 口就斷了：已知**至少**
     成交 1 口。確認過的 2 口照留在明細裡（它們是真的），不確定的這一筆另外記，連同
-    已知的 1 口。小台標了當沖，券商 13:30 會強平，所以這則不叫人自己平。"""
+    已知的 1 口。小台標了當沖，券商 13:30 會強平帳上全部的小台：沒有要你做的事，不發 Discord。"""
     _on_file()
     broker, sent = _run(_all_morning(), config=make_config(auto_order_enabled=True, lots_per_entry=2), order_errors=[
         FillUnknown("30 秒內沒等到委託 2315610000001 結束（目前已知成交 1 口，委託 2 口）",
@@ -190,31 +185,17 @@ def test_an_uncertain_order_after_earlier_fills_keeps_them_and_says_what_is_know
     assert _file()["entries"] == [{"order_seq": "2315619999999", "lots": 2, "price": 45100.0}]
     assert _file()["uncertain"] == {"stage": "ENTRY", "order_seq": "2315610000001",
                                     "requested_lots": 2, "known_filled": 1}
-    assert len(sent) == 1
-    assert sent[0].splitlines()[1] == "這次：買進小台 2 口（委託序號 2315610000001），已知至少成交 1 口"
-    assert sent[0].splitlines()[4] == ("請到券商 APP 確認這筆成交了幾口。"
-                                       "小台標了當沖，券商 13:30 會強平 PTS 今天的小台部位。")
-
-
-def test_on_the_micro_the_alert_counts_the_confirmed_lots_the_user_must_also_close():
-    """微台：08:50 成交 1 口，08:51 那筆不確定。13:25 出場程式先用委託序號查券商紀錄，查到全部
-    成交就照常平倉——平的是「確認的 1 口，加上這筆」合起來的 2 口，告警寫的也是這個數字。
-    在那之前不要自己平：自己平了，13:25 查到成交又平一次，就是反向新倉。"""
-    _, sent = _run(_all_morning(), order_errors=[
-        None, FillUnknown("30 秒內沒等到委託 2315610000002 結束", order_seq="2315610000002")])
-
-    assert len(sent) == 2
-    assert sent[1].splitlines()[4] == "微台不必現在處理：13:25 的出場程式會先用委託序號向券商查這筆成交了幾口，查到全部成交就照常平倉（賣出微台 2 口）；查不到確定的口數會發一則 Discord，寫明要平幾口。在那之前不要自己平：不然 13:25 會再平一次，開出反向新倉。"
-    assert _file()["entries"] == [{"order_seq": "2315610000001", "lots": 1, "price": 45150.0}]
-    assert _file()["status"] == "UNCERTAIN"
+    assert sent == []
 
 
 def test_the_exit_program_looks_up_the_uncertain_entry_and_closes_everything_without_a_word():
-    """盤中與出場兩支程式只靠部位檔溝通。08:50 成交 1 口，08:51 那筆不確定（委託序號有記下），
-    盤中那則告警請使用者等 13:25。13:25 出場程式讀同一份部位檔，用序號查到那筆 1 口全部成交，
-    照常平掉 PTS 全部的 2 口，不再發訊息。"""
-    _run(_all_morning(), order_errors=[
+    """盤中與出場兩支程式只靠部位檔溝通。08:50 成交 1 口，08:51 那筆不確定（委託序號有記下）：
+    盤中只發 08:50 那筆成交，不確定的那一筆只寫 log。13:25 出場程式讀同一份部位檔，用序號查到
+    那筆 1 口全部成交，照常平掉 PTS 全部的 2 口——確認的 1 口加上這筆——也不發訊息。
+    整天你只收到一則成交，沒有任何要你做的事。"""
+    _, sent = _run(_all_morning(), order_errors=[
         None, FillUnknown("30 秒內沒等到委託 2315610000002 結束", order_seq="2315610000002")])
+    assert [m.splitlines()[0] for m in sent] == ["PTS 做多：買進微台 1 口 @ 45150"]
 
     exit_broker = FakeBroker(fill_price=45200.0,
                              fill_queries=[FillQuery(lots=1, avg_price=45160.0)])
@@ -287,7 +268,8 @@ def test_when_the_first_order_is_uncertain_and_cannot_be_written_the_file_still_
 
 SITUATIONS = {
     "委託沒有送出去": dict(order_errors=[OrderFailed("委託被拒：保證金不足")]),
-    "委託送出去了，但": dict(order_errors=[FillUnknown("回報斷了", order_seq="2315610000001")]),
+    # 沒有委託序號：13:25 的出場程式查不了，要你自己平，盤中當下就講（有序號的只寫 log）
+    "委託送出去了，但": dict(order_errors=[FillUnknown("回報斷了")]),
     "部位還在": dict(locked=True),          # 成交了，部位檔寫不進去
 }
 

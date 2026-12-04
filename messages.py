@@ -67,27 +67,27 @@ def order_not_sent(*, at: datetime, product: str, direction: str, lots: int,
     )
 
 
-def fill_unknown(*, at: datetime, on_file: position_file.PositionRecord, lots: int,
+def fill_unknown(*, at: datetime, on_file: position_file.PositionRecord, h: Handoff, lots: int,
                  order_seq: str, known_filled: int, reason: str, file_error: str | None) -> str:
-    """委託送出去了，但不知道成交幾口（規格第 41、50 條）：**可能有部位**。
+    """委託送出去了，但不知道成交幾口（規格第 41、50 條）：**可能有部位，而且要你自己了結**。
 
-    所有告警裡最需要人立刻動手的一則，所以講的是「去做什麼」：先看帳戶，再看誰會了結
-    （`handoff.decide`，看的是部位檔裡的 `on_file`——出場程式只認它）。
-    大台、小台標了當沖，券商 13:30 照樣強平。微台沒有當沖強平：部位檔記著「不確定」，出場程式
-    看到它就**整個**不平（規格第 50 條），連部位檔裡確認過的口數也不平——要人平的是兩者加起來。
+    `h` 是 `handoff.decide(on_file, at=at, exit_done=False)`：盤中程式拿同一個答案決定發不發
+    （`intraday._Trading._report_fill_unknown`），只在 `h.needs_you` 時發。13:25 的出場程式能用委託
+    序號查（`Who.EXIT_LOOKS_UP`），或大台、小台由券商 13:30 當沖強平（`Who.BROKER`）時盤中只寫 log。
+    這裡的說法（出場程式不會平、沒有當沖強平）只對要你了結的那幾種成立，所以其他的直接拒絕：
+    講錯了，你照著平一次、出場程式或券商再平一次，就是反向新倉。
 
-    部位檔在送單**之前**就記成「不確定」了（`intraday._Orders.enter`）。`file_error` 不是 None
-    代表之後要補上這一筆的委託序號與已知口數時寫不進去：`on_file` 是送單前記下的「不確定」，
-    少了序號，出場程式查不了、照樣不平倉——序號在這則告警裡，對帳用它。
+    走到這裡的是出場程式查不了的那一筆：沒拿到委託序號，或序號寫不進部位檔（`file_error` 不是 None：
+    部位檔停在送單**之前**記下的「不確定」，`intraday._Orders.enter`）。出場程式看到它就**整個**
+    不平（規格第 50 條），連部位檔裡確認過的口數也不平——要人平的是兩者加起來。序號有的話寫在
+    這則告警裡，對帳用它。`known_filled` 是已知**至少**成交的口數：對帳時至少要看到這麼多。
 
-    `known_filled` 是已知**至少**成交的口數：對帳時至少要看到這麼多。
-
-    出場程式查得到時（`Who.EXIT_LOOKS_UP`），**請人等 13:25**：它會先用序號查券商紀錄，查到全部
-    成交就照常平倉；查不到才再發一則。要人在那之前**不要自己平**——自己平了，13:25 查到成交又平
-    一次，就是反向新倉。查不了的時候，要人自己平的那一句寫成**要送的單**：買賣別、商品，口數寫成
-    算式與範圍（`handoff.entry_lots`）。帳戶 APP 看到的是淨部位，含使用者自己的長期部位與 OS 的
-    口數，只寫「平掉 PTS 的部位」的話，使用者分不出要平幾口。
+    要人平的那一句寫成**要送的單**：買賣別、商品，口數寫成算式與範圍（`handoff.entry_lots`）。
+    帳戶 APP 看到的是淨部位，含使用者自己的長期部位與 OS 的口數，只寫「平掉 PTS 的部位」的話，
+    使用者分不出要平幾口。期限照 `_close_yourself`。
     """
+    if not h.needs_you:
+        raise ValueError(f"「委託送出去了，但…」只在要你了結時發，這一筆是：{h.who.value}")
     product, direction = on_file.product, on_file.direction
     name = _PRODUCT_TEXT[product]
     close = _CLOSE_SIDE_TEXT[direction]
@@ -95,30 +95,18 @@ def fill_unknown(*, at: datetime, on_file: position_file.PositionRecord, lots: i
     known = f"，已知至少成交 {known_filled} 口" if known_filled else ""
     missing = "" if file_error is None else f"（這筆的委託序號沒寫進去：{file_error}）"
     count = handoff.entry_lots(on_file.open_lots, requested=lots, known_filled=known_filled)
-    h = handoff.decide(on_file, at=at, exit_done=False)
-    if h.who is Who.EXIT_LOOKS_UP:
-        on_file_text = "部位檔已記為「不確定」：盤中程式今天不再進場。"
-        todo = (_exit_looked_up() if h.exit_started
-                else f"{name}不必現在處理：{_exit_looks_up(name, close, count.high)}")
+    if count.held:
+        how_many = (f"部位檔已確認的{_HOLDING_TEXT[direction]} {count.held} 口，"
+                    f"加上這筆實際成交的口數，也就是 {_span(count.low, count.high)}")
     else:
-        on_file_text = (f"部位檔已記為「不確定」{missing}：盤中程式今天不再進場，"
-                        "13:25 的出場程式也不會自動平倉。")
-        if h.who is Who.BROKER:
-            who_closes = _broker_closes_today(name)
-        else:
-            if count.held:
-                how_many = (f"部位檔已確認的{_HOLDING_TEXT[direction]} {count.held} 口，"
-                            f"加上這筆實際成交的口數，也就是 {_span(count.low, count.high)}")
-            else:
-                how_many = f"這筆實際成交幾口就平幾口（{_span(count.low, count.high)}）"
-            who_closes = f"{name}沒有當沖強平。{_close_yourself(h, f'{close}{name}：{how_many}')}"
-        todo = f"請到券商 APP 確認這筆成交了幾口。{who_closes}"
+        how_many = f"這筆實際成交幾口就平幾口（{_span(count.low, count.high)}）"
     return (
         "【要你處理】PTS 委託送出去了，但不知道成交幾口\n"
         f"這次：{_SIDE_TEXT[direction]}{name} {lots} 口（{seq}）{known}\n"
         f"原因：{reason}\n"
-        f"{on_file_text}\n"
-        f"{todo}\n"
+        f"部位檔已記為「不確定」{missing}：盤中程式今天不再進場，13:25 的出場程式也不會自動平倉。\n"
+        f"請到券商 APP 確認這筆成交了幾口。{name}沒有當沖強平。"
+        f"{_close_yourself(h, f'{close}{name}：{how_many}')}\n"
         f"{at:%Y/%m/%d %H:%M:%S}"
     )
 
@@ -202,13 +190,14 @@ def day_settings_lost(*, day: date, reason: str, live: bool, log: str) -> str:
 
     改設定最快下一個交易日才生效：照這一次的設定檔就可能今天中途開始送真單（或停掉）。所以只有
     部位檔裡已經有今天的真實成交才照常自動下單（`live`），否則今天其餘時間只模擬。講清楚今天
-    怎麼跑、下一個交易日恢復正常；通常不必處理。`day` 而不是時刻：啟動時還沒有任何事件。
+    怎麼跑、下一個交易日恢復正常。不必處理，所以標題沒有【要你處理】（同 `quote_outage`）。
+    `day` 而不是時刻：啟動時還沒有任何事件。
     """
     rest = "照常自動下單" if live else "只模擬"
     how = ("部位檔裡已經有今天的真實成交：今天其餘時間照常自動下單。" if live
            else "今天沒有真實成交：今天其餘時間只模擬，不送任何委託。")
     return (
-        f"【要你處理】PTS 今天第一次啟動時的設定記錄讀不到，今天其餘時間{rest}\n"
+        f"PTS 今天第一次啟動時的設定記錄讀不到，今天其餘時間{rest}\n"
         f"原因：{reason}\n"
         "改設定最快下一個交易日才生效，今天第一次啟動時的自動下單開關卻查不到。為了不在今天中途"
         f"改成真的下單，只有部位檔裡已經有今天的真實成交才照常自動下單。{how}\n"
@@ -301,8 +290,8 @@ def entries_not_fully_judged(*, at: datetime, no_history: bool, no_settlement_da
     """到 08:50（條件 1、2 開始判斷）還有開盤前該查好的東西查不到（`intraday._Lookups`）。
 
     講清楚今天**哪些條件判斷不了**：不講的話，使用者分不出「今天沒有訊號」和「今天程式是瞎的」。
-    通常什麼都不必做（多半是群益主機一時查不到，盤中程式每分鐘再查），所以先講這一點，再指出
-    想查原因時去哪裡看（`log`）。`no_contract_for` 是查不到近月合約的交易商品（自動下單打開時）。
+    通常什麼都不必做（多半是群益主機一時查不到，盤中程式每分鐘再查），所以標題沒有【要你處理】，
+    再指出想查原因時去哪裡看（`log`）。`no_contract_for` 是查不到近月合約的交易商品（自動下單打開時）。
     """
     missing = []
     if no_history:
@@ -313,7 +302,7 @@ def entries_not_fully_judged(*, at: datetime, no_history: bool, no_settlement_da
         missing.append(f"查不到{_PRODUCT_TEXT[no_contract_for]}的近月合約（下單代碼）："
                        "條件成立也不能下單。")
     return (
-        f"【要你處理】PTS 到 {strategy.EARLY_START:%H:%M} 還有資料查不到，今天的進場判斷不完整\n"
+        f"PTS 到 {strategy.EARLY_START:%H:%M} 還有資料查不到，今天的進場判斷不完整\n"
         + "".join(f"{line}\n" for line in missing)
         + "盤中程式每分鐘再查一次，查到之後就照常判斷，不另外通知。原始行情照常記錄，"
         "已經有的部位照常了結。\n"
@@ -777,7 +766,8 @@ def stop_today_entry_unresolved(*, at: datetime, record: position_file.PositionR
 
     ⚠️ **不叫人自己平**，和 `exit_uncertain` 不同：部位檔還是這筆不確定的進場，13:25 的出場程式
        會再用委託序號查一次，查到全部成交就照常平倉——使用者先自己平掉的話，那時就是再平一次，
-       開出反向新倉。說法同盤中那則 `fill_unknown`：等 13:25，查不到它會再講要平幾口。
+       開出反向新倉。所以講等 13:25，查不到它會再講要平幾口（盤中遇到同一種不確定則不發 Discord，
+       `intraday._Trading._report_fill_unknown`；這裡是主控台，人就在電腦前，講清楚為什麼沒平）。
        13:25 之後（只看部位、沒有平倉時）出場程式已經起來了，改講照它的告警做。
     """
     order, held = _uncertain_order_lines(record)

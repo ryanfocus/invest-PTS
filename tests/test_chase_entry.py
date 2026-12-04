@@ -280,7 +280,7 @@ def test_without_the_product_list_conditions_3_and_4_are_off_but_1_and_2_are_not
     _, sent, _ = run_day(_breakout_day(),
                          contracts_error=ProductListUnavailable("10 秒內未取得完整商品清單"))
     assert sent == [
-        "【要你處理】PTS 到 08:50 還有資料查不到，今天的進場判斷不完整\n"
+        "PTS 到 08:50 還有資料查不到，今天的進場判斷不完整\n"
         "查不到商品清單裡大台近月的結算日：不知道今天是不是結算週，條件 3、4 停用。\n"
         "盤中程式每分鐘再查一次，查到之後就照常判斷，不另外通知。原始行情照常記錄，"
         "已經有的部位照常了結。\n"

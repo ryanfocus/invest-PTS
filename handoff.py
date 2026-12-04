@@ -3,7 +3,8 @@
 同一筆部位會被三支程式講到：盤中程式的告警、收工指令印的、13:25 出場程式的告警。三者講的必須是
 同一個答案，而且和出場程式**實際會做的**一致——講錯了，使用者自己平一次、程式再平一次，就是
 反向新倉；或是兩邊都以為對方會平，微台就過夜。所以答案只在這裡算：出場程式拿它決定送不送單、
-送到幾點（`deadline`、`exit_looks_up`），`messages` 拿它決定怎麼講（`decide`、`lots_to_close`）。
+送到幾點（`deadline`、`exit_looks_up`），盤中程式拿它決定「委託送出去了，但…」發不發
+（`Handoff.needs_you`），`messages` 拿它決定怎麼講（`decide`、`lots_to_close`）。
 
 ## 收盤前的時間表（ADR-0002）
 
@@ -66,6 +67,13 @@ class Handoff:
     # 說的這一刻 13:25 已經到了：出場程式已經起來（它可能正等著收工指令做完，也可能已經告警過了）
     exit_started: bool
     settles_today: bool
+
+    @property
+    def needs_you(self) -> bool:
+        """沒有程式或券商會替你了結，要你動手：自己平（`Who.USER`），或已經不能平、結算後到券商 APP
+        確認帳戶（`Who.EXCHANGE`）。出場程式會平、會先查（`Who.EXIT_PROGRAM`、`Who.EXIT_LOOKS_UP`），
+        或券商會當沖強平（`Who.BROKER`）時不必。"""
+        return self.who in (Who.USER, Who.EXCHANGE)
 
 
 @dataclass(frozen=True)
@@ -131,7 +139,7 @@ def exit_looks_up(record: position_file.PositionRecord) -> bool:
     成交列欄位還沒實機驗證，ticket 11）；出場單的不確定是送出它的那一方自己留下的，當時已經查過；
     沒有委託序號（送單前記下的「不確定」、序號沒寫進去）就沒有東西可查。
 
-    這一條同時決定兩件事：出場程式、收工指令要不要先查再平，與盤中的告警叫不叫人等 13:25。
+    這一條同時決定兩件事：出場程式、收工指令要不要先查再平，與盤中發不發告警（查得到就不發）。
     兩者不一致的話，使用者自己平了，13:25 查到成交又平一次。
     """
     u = record.uncertain

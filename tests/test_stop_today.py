@@ -855,7 +855,7 @@ def test_after_the_lookup_confirms_an_entry_the_lots_left_are_counted_from_the_n
 def test_an_uncertain_micro_entry_the_lookup_cannot_confirm_is_left_for_1325(capsys, env):
     """查不到：不送單、回 1，講明知道的與要平幾口。**但不叫人自己平**：部位檔還是這筆不確定的
     進場，13:25 的出場程式會再用序號查一次，查到全部成交就照常平倉——使用者先自己平掉的話，
-    那時就是再平一次，開出反向新倉（同盤中那則「委託送出去了，但…」）。"""
+    那時就是再平一次，開出反向新倉（盤中遇到同一種不確定則只寫 log，不發 Discord）。"""
     content = _on_file(status="UNCERTAIN", uncertain=_uncertain())
 
     code, brokers, _ = _stop("--close", fill_queries=[FillQuery(lots=None)])

@@ -389,7 +389,7 @@ def test_a_product_list_that_never_arrives_means_no_orders_and_one_alert(market_
                         contracts_error=ProductListUnavailable("10 秒內未取得完整商品清單"))
     assert broker.orders == []
     assert sent == [
-        "【要你處理】PTS 到 08:50 還有資料查不到，今天的進場判斷不完整\n"
+        "PTS 到 08:50 還有資料查不到，今天的進場判斷不完整\n"
         "查不到商品清單裡大台近月的結算日：不知道今天是不是結算週，條件 3、4 停用。\n"
         "查不到微台的近月合約（下單代碼）：條件成立也不能下單。\n"
         "盤中程式每分鐘再查一次，查到之後就照常判斷，不另外通知。原始行情照常記錄，"
@@ -573,12 +573,23 @@ def test_a_position_file_that_cannot_be_read_stops_the_day_and_says_so(text, mar
 def test_an_uncertain_position_on_file_means_no_more_entries_today():
     """今天稍早有一筆進場單送出去了、卻不知道成交幾口（ticket 07 寫下「不確定」），之後
     盤中程式重啟。帳上的口數不知道，部位不虧、加碼上限都算不了：這一天不再進場。
-    告警在當時已經發過（停止進場記錄就是發過的證據），重啟不再重發；檔案原封不動，留給出場程式
-    與人工處理。"""
+    當時已經處理過（停止進場記錄就是證據），重啟不再講；檔案原封不動，留給出場程式與人工處理。"""
     content = _on_file(status="UNCERTAIN", uncertain={
         "stage": "ENTRY", "order_seq": "2315619999998", "requested_lots": 1, "known_filled": 0})
     with open(intraday.stop_path(DAY), "w", encoding="utf-8") as fh:
         fh.write("2026/11/09 08:50:00 委託 2315619999998 送出去了，但不知道成交幾口\n")
+    broker, sent = _run(rally("08:45", 8) + [trade(at("08:53:00"), 45180)])
+    assert broker.orders == []
+    assert sent == []
+    assert _file() == content
+
+
+def test_an_uncertain_micro_entry_left_unhandled_by_a_crash_is_left_to_1325_after_the_restart():
+    """送出那筆微台進場單的那一輪，在委託序號寫進部位檔之後、處理之前就停了（沒有停止進場記錄）。
+    重啟後的這一輪替它補上：今天不再進場，但**不發 Discord**——13:25 的出場程式會用序號查，
+    查到全部成交就照常平倉，查不到才發一則寫明要平幾口（規格第 50 條）。檔案原封不動。"""
+    content = _on_file(product="TM0000AM", order_code="TM2611", status="UNCERTAIN", uncertain={
+        "stage": "ENTRY", "order_seq": "2315619999998", "requested_lots": 1, "known_filled": 0})
     broker, sent = _run(rally("08:45", 8) + [trade(at("08:53:00"), 45180)])
     assert broker.orders == []
     assert sent == []
