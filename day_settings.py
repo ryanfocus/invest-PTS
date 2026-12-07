@@ -179,7 +179,8 @@ def _to_json(config: settings.Config, day: date) -> dict:
 def _from_json(data: object) -> settings.Config:
     """逐欄檢查型別：寬容地收下 `"true"`、`"2"` 的話，自動下單與口數就是猜出來的。"""
     if isinstance(data, dict) and set(data) == set(_FIELDS_BEFORE_INDICATOR):
-        data = {**data, "indicator": TX_CODE}
+        data = dict(data)
+        data["indicator"] = TX_CODE
     if not isinstance(data, dict) or set(data) != set(_FIELDS):
         raise ValueError(f"設定快照應該正好有 {'、'.join(_FIELDS)} 這幾個欄位，目前是 {data!r}")
     auto, product, indicator = data["auto_order_enabled"], data["product"], data["indicator"]
