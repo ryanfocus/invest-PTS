@@ -4,6 +4,10 @@ r"""筆差週報：從原始行情記錄算出 ticket 03 要回答的筆差事�
 
     .\.venv\Scripts\python.exe tools\bichai_report.py                     # marketdata\ 裡的每一天
     .\.venv\Scripts\python.exe tools\bichai_report.py 20261117 20261118   # 只看這幾天
+    .\.venv\Scripts\python.exe tools\bichai_report.py --indicator MTX     # 看小台那幾天的記錄
+
+大台與小台的記錄分開（`TX-*.csv`、`MTX-*.csv`，指標商品看設定檔的 `order.indicator`）。兩者的
+筆數規模不同，一次只看一個商品，合計也只合同一個商品。
 
 每一天印一段，兩天以上最後再印一段合計。ticket 03 要回答的事：
 
@@ -41,12 +45,12 @@ import indicators  # noqa: E402
 import paths  # noqa: E402
 import raw_market  # noqa: E402
 import strategy  # noqa: E402
-from broker import TxTrade, TxTradeCounts  # noqa: E402
+from broker import INDICATOR_NAMES, IndicatorTrade, IndicatorTradeCounts  # noqa: E402
 from calendar_tw import DAY_SESSION_OPEN  # noqa: E402
 
 _WINDOW = timedelta(minutes=10)          # 「大漲的時段」看多長
 _MINUTE = timedelta(minutes=1)
-_FILE = re.compile(r"^TX-(\d{8})\.csv$")
+_NAMES = {"TX": "大台", "MTX": "小台"}
 _WEEKDAYS = "一二三四五六日"
 
 
@@ -64,9 +68,9 @@ class Window:
 @dataclass(frozen=True)
 class DaySummary:
     day: date
-    before_open: TxTradeCounts | None    # 08:45 之前收到的最後一次累計筆數
-    at_open: TxTradeCounts | None        # 日盤裡收到的第一次
-    at_close: TxTradeCounts | None       # 日盤裡收到的最後一次
+    before_open: IndicatorTradeCounts | None    # 08:45 之前收到的最後一次累計筆數
+    at_open: IndicatorTradeCounts | None        # 日盤裡收到的第一次
+    at_close: IndicatorTradeCounts | None       # 日盤裡收到的最後一次
     pushes: int                          # 日盤裡收到幾次累計筆數
     median_gap: float | None             # 相鄰兩次的間隔（秒）
     longest_gap: tuple[float, datetime] | None
@@ -83,10 +87,10 @@ class DaySummary:
     drop: Window | None                  # 跌最多的一段
 
 
-def summarize(day: date, events: Sequence[TxTrade | TxTradeCounts]) -> DaySummary:
+def summarize(day: date, events: Sequence[IndicatorTrade | IndicatorTradeCounts]) -> DaySummary:
     """一天的原始行情事件（依收到的順序）→ 那一天的統計。"""
     bars = _replay(events)
-    counts = [e for e in events if isinstance(e, TxTradeCounts)]
+    counts = [e for e in events if isinstance(e, IndicatorTradeCounts)]
     before = [c for c in counts if c.time.time() < DAY_SESSION_OPEN]
     session = [c for c in counts if indicators.in_day_session(c.time)]
     gaps = [((b.time - a.time).total_seconds(), a.time) for a, b in zip(session, session[1:])]
@@ -128,13 +132,13 @@ def summarize(day: date, events: Sequence[TxTrade | TxTradeCounts]) -> DaySummar
     )
 
 
-def _replay(events: Sequence[TxTrade | TxTradeCounts]) -> list[indicators.ClosedBar]:
+def _replay(events: Sequence[IndicatorTrade | IndicatorTradeCounts]) -> list[indicators.ClosedBar]:
     """照順序重播，和盤中程式組出同樣的 K 棒與筆差。最後一根和 13:20 收工時一樣直接結束。"""
     state = indicators.BarState()
     bars: list[indicators.ClosedBar] = []
     for event in events:
         closed = None
-        if isinstance(event, TxTrade):
+        if isinstance(event, IndicatorTrade):
             state, closed = indicators.add_trade(state, event)
         else:
             state = indicators.add_counts(state, event)
@@ -243,7 +247,7 @@ def _bichai(value: int | None) -> str:
     return "未知" if value is None else f"{value:+,}"
 
 
-def _total(c: TxTradeCounts) -> int:
+def _total(c: IndicatorTradeCounts) -> int:
     return c.buy_count + c.sell_count
 
 
@@ -258,14 +262,15 @@ def _jump() -> str:
 # ── 主程式 ──────────────────────────────────────────────────────────────
 
 
-def recorded_days() -> list[date]:
-    """原始行情目錄裡有記錄的交易日，由舊到新。"""
+def recorded_days(indicator: str) -> list[date]:
+    """原始行情目錄裡有指標商品 `indicator`（報價代碼）記錄的交易日，由舊到新。"""
+    pattern = re.compile(rf"^{raw_market.PREFIXES[indicator]}-(\d{{8}})\.csv$")
     try:
         names = os.listdir(paths.market_data_dir())
     except FileNotFoundError:
         return []
     return sorted(datetime.strptime(m.group(1), "%Y%m%d").date()
-                  for m in map(_FILE.match, names) if m)
+                  for m in map(pattern.match, names) if m)
 
 
 def _day(text: str) -> date:
@@ -280,13 +285,19 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None) -> int:
     parser = argparse.ArgumentParser(description="從原始行情記錄算出 ticket 03 的筆差統計（不登入）")
     parser.add_argument("days", nargs="*", type=_day,
                         help="交易日，例如 20261117；不給就是 marketdata 裡的每一天")
-    days = parser.parse_args(argv).days or recorded_days()
+    parser.add_argument("--indicator", choices=list(INDICATOR_NAMES), default="TX",
+                        help="看哪一個指標商品的記錄（預設 TX 大台）")
+    args = parser.parse_args(argv)
+    indicator = INDICATOR_NAMES[args.indicator]
+    days = args.days or recorded_days(indicator)
     if not days:
-        print(f"{paths.market_data_dir()} 裡還沒有任何原始行情記錄", file=out)
+        print(f"{paths.market_data_dir()} 裡還沒有任何{_NAMES[args.indicator]}的原始行情記錄",
+              file=out)
         return 1
+    print(f"指標商品：{_NAMES[args.indicator]}（{args.indicator}-YYYYMMDD.csv）\n", file=out)
     summaries = []
     for day in days:
-        events = raw_market.read(day)
+        events = raw_market.read(day, indicator)
         if not events:
             print(f"{day:%Y-%m-%d}：沒有原始行情記錄\n", file=out)
             continue

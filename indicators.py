@@ -1,4 +1,4 @@
-"""指標（純函式）：由大台的成交組成日盤 1 分 K，並在每根結束時記下筆差。
+"""指標（純函式）：由指標商品（大台或小台）的成交組成日盤 1 分 K，並在每根結束時記下筆差。
 
 規格要求指標是純函式：同樣的事件序列，永遠得到同樣的 K 棒。這讓盤中重啟時可以把
 原始行情檔照順序重播一次，得到和當時一樣的筆差（ticket 09；群益的筆差沒有歷史回補）。
@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Sequence
 
-from broker import MinuteBar, TxTrade, TxTradeCounts
+from broker import MinuteBar, IndicatorTrade, IndicatorTradeCounts
 from calendar_tw import DAY_SESSION_CLOSE, DAY_SESSION_OPEN
 
 _MINUTE = timedelta(minutes=1)
@@ -49,7 +49,7 @@ class BarState:
     `counted_at` 是上一根結束時用的筆數，在那一根開始之後第幾秒收到（沒取到是 None）。"""
 
     forming: MinuteBar | None = None
-    counts: TxTradeCounts | None = None
+    counts: IndicatorTradeCounts | None = None
     counted_at: timedelta | None = None
 
 
@@ -61,16 +61,16 @@ def in_day_session(t: datetime) -> bool:
     return DAY_SESSION_OPEN <= t.time() < DAY_SESSION_CLOSE
 
 
-def add_counts(state: BarState, counts: TxTradeCounts) -> BarState:
+def add_counts(state: BarState, counts: IndicatorTradeCounts) -> BarState:
     """記下最新的累計筆數。它不會讓 K 棒結束：它的時間是本機收到的時刻，不是交易所的。"""
     return replace(state, counts=counts)
 
 
-def add_trade(state: BarState, trade: TxTrade) -> tuple[BarState, ClosedBar | None]:
-    """加入一筆大台成交。這筆成交屬於新的一分鐘時，上一根就此結束並交出來。
+def add_trade(state: BarState, trade: IndicatorTrade) -> tuple[BarState, ClosedBar | None]:
+    """加入一筆指標商品的成交。這筆成交屬於新的一分鐘時，上一根就此結束並交出來。
 
     K 棒的分界**只看成交的時間**（交易所時間），理由見 `intraday` 的模組說明。代價是
-    整整一分鐘沒有成交時，那一根要等到下一筆成交才結束；大台日盤實際上不會發生。
+    整整一分鐘沒有成交時，那一根要等到下一筆成交才結束；大台、小台的日盤實際上不會發生。
     那樣的分鐘也不會有一根 K 棒（不自己造一根平的出來）。
 
     不收的成交：日盤以外的，以及屬於**已經結束的那一分鐘**的（遲到的成交）——K 棒一交出去

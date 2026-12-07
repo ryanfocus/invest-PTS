@@ -53,6 +53,7 @@ def _shipped_without(dotted_key: str) -> dict:
 @pytest.mark.parametrize("key", [
     "order.auto_enabled",
     "order.product",
+    "order.indicator",
     "order.lots_per_entry",
     "order.max_position",
     "discord.enabled",
@@ -68,7 +69,8 @@ def test_a_section_with_every_key_commented_out_names_a_key_in_it():
     """`order:` 底下全部註解掉，yaml 給的是 `order: None`。錯誤訊息仍要講出
     `order.` 底下缺的是哪一個，不可以是一個看不出鍵名的 TypeError。"""
     raw = _shipped_text_with_commented_out(
-        "order.auto_enabled", "order.product", "order.lots_per_entry", "order.max_position")
+        "order.auto_enabled", "order.product", "order.indicator", "order.lots_per_entry",
+        "order.max_position")
     assert raw["order"] is None, "前提：這正是 yaml 對空區段給的形狀"
     with pytest.raises(settings.SettingsError, match=r"order\.\w+"):
         settings.build(raw)
@@ -152,6 +154,29 @@ def test_an_unknown_product_stops_startup_and_lists_the_choices(value):
         settings.build(_shipped_with("order.product", value))
     for choice in ("TX", "MTX", "TMF"):
         assert choice in str(exc.value)
+
+
+# --- 指標商品（規格第 8 條）：大台或小台，策略本身不變 ---
+
+
+def test_the_shipped_indicator_is_the_big_contract():
+    """作者的回測看的是大台：沒改過設定的人，指標照舊看大台。"""
+    assert settings.load().indicator == "TX00AM"
+
+
+@pytest.mark.parametrize("name, quote_code", [("TX", "TX00AM"), ("MTX", "MTX00AM")])
+def test_the_indicator_name_becomes_the_day_session_quote_code(name, quote_code):
+    """和交易商品一樣寫使用者認得的名字；程式拿到的是日盤（帶 AM）的報價代碼。"""
+    assert settings.build(_shipped_with("order.indicator", name)).indicator == quote_code
+
+
+@pytest.mark.parametrize("value", ["TMF", "TX00AM", "小台", "mtx", "", None, 1])
+def test_an_unknown_indicator_stops_startup_and_lists_the_choices(value):
+    """指標只能是大台或小台。微台不行：使用者要的是「大台或小台二選一」，微台的筆差沒人驗證過。
+    打錯的話判斷就換了一個商品，啟動時就要擋下來。"""
+    with pytest.raises(settings.SettingsError, match=r"order\.indicator") as exc:
+        settings.build(_shipped_with("order.indicator", value))
+    assert "必須是 TX、MTX 其中之一" in str(exc.value)
 
 
 # --- 口數（規格第 25、33、44 條）---

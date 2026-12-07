@@ -6,8 +6,10 @@
 
 from datetime import date
 
+from broker import MTX_CODE
 from broker.fake import FakeBroker
-from day_script import DAY, at, clock, counts, make_config, product_trade, trade, whole_morning
+from day_script import (DAY, PREVIOUS_DAY, at, calm_history, clock, counts, make_config,
+                        product_trade, trade, whole_morning)
 from recording import RecordingNotifier
 import intraday
 
@@ -152,6 +154,29 @@ def test_each_bar_records_the_bichai_as_of_its_end():
 def _raw_lines(market_dir, day: date = DAY) -> list[str]:
     path = market_dir / f"TX-{day:%Y%m%d}.csv"
     return path.read_text(encoding="utf-8").splitlines()
+
+
+# --- 指標商品（規格第 8 條）：看小台時，指標全部從小台算 ---
+
+
+def test_with_the_small_contract_as_indicator_everything_is_asked_for_and_recorded_for_it(
+        market_dir):
+    """設定成看小台：前一交易日的 1 分 K 查的是小台，訂閱的是小台的成交與累計筆數，原始行情記在
+    `MTX-*.csv`——和大台的檔分開，重啟後讀回的筆差不會混到另一個商品。K 棒與筆差照舊組。"""
+    broker = FakeBroker(minute_bars={PREVIOUS_DAY: calm_history(45000)}, events=[
+        counts(at("08:44:50"), buy=100, sell=100),
+        trade(at("08:45:00"), 45000),
+        counts(at("08:45:50"), buy=150, sell=300),
+        trade(at("08:46:00"), 45020),
+    ])
+    outcome = intraday.run(broker, make_config(indicator=MTX_CODE, discord_enabled=False),
+                           today=DAY, notify=RecordingNotifier())
+
+    assert {indicator for _, indicator in broker.bars_asked} == {MTX_CODE}
+    assert broker.indicators == [MTX_CODE]
+    assert _bichai(outcome) == [("08:45", 150)]
+    assert (market_dir / "MTX-20261109.csv").exists()
+    assert not (market_dir / "TX-20261109.csv").exists()
 
 
 # --- 原始行情（規格第 58 條）---

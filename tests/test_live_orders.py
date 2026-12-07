@@ -87,9 +87,9 @@ def test_with_auto_order_off_the_same_day_sends_nothing_and_writes_no_position_f
 class _PreparedFirst(FakeBroker):
     """記下訂閱行情的那一刻，下單準備做好了沒有。"""
 
-    def events(self, product):
+    def events(self, indicator, product):
         self.prepared_when_subscribed = self.prepared
-        return super().events(product)
+        return super().events(indicator, product)
 
 
 def test_orders_are_prepared_before_the_market_is_subscribed():

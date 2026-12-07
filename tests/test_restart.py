@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from broker import MTX_CODE, TMF_CODE
+from broker import MTX_CODE, TMF_CODE, TX_CODE
 from broker.fake import FakeBroker
 from day_script import (DAY, at, clock, counts, make_config, minute, rally, restarted_at,
                         run_day, trade, until)
@@ -242,6 +242,20 @@ def test_switching_auto_order_off_during_the_day_takes_effect_the_next_trading_d
         ["PTS 做多：買進微台 1 口 @ 45190", "累計：多單 3 口，均價 45166.67"],
         ["PTS 做多：買進微台 1 口 @ 45200", "累計：多單 4 口，均價 45175"]]
     assert len(_position()["entries"]) == 4
+
+
+def test_switching_the_indicator_during_the_day_takes_effect_the_next_trading_day():
+    """早上看大台，08:51:40 當掉時使用者把指標改成小台，08:52:50 被重啟。今天照早上的：照樣
+    訂閱大台、從大台的原始行情讀回重啟前的筆差。半天大台、半天小台的話，同一天的 K 棒與筆差
+    就是兩個商品拼起來的。"""
+    run_day(until(_STRONG, at("08:51:40")))
+
+    second, sent, _ = run_day(restarted_at(_STRONG, at("08:52:50")),
+                              config=make_config(indicator=MTX_CODE))
+
+    assert second.indicators == [TX_CODE]
+    assert {indicator for _, indicator in second.bars_asked} == {TX_CODE}
+    assert len(sent) == 2
 
 
 def test_switching_auto_order_on_during_the_day_does_not_send_real_orders_today():

@@ -18,17 +18,20 @@ from dataclasses import dataclass, field
 import yaml
 
 import paths
-from broker import MARKET_ORDER_LOT_CAP, PRODUCT_NAMES
+from broker import INDICATOR_NAMES, MARKET_ORDER_LOT_CAP, PRODUCT_NAMES
 
 
 @dataclass(frozen=True)
 class Config:
-    """使用者可調的五個設定（規格第 42–45 條）。"""
+    """使用者可調的六個設定（規格第 8、42–45 條）。"""
 
     # 自動下單。**關閉時完全不呼叫下單 API**，只做模擬。
     auto_order_enabled: bool
     # 交易商品的報價代碼（broker.PRODUCT_CODES 之一）。設定檔裡寫的是 TX／MTX／TMF。
     product: str
+    # 指標商品的報價代碼（broker.INDICATOR_CODES 之一）：筆差、1 分 K、昨收、突破價都從它算。
+    # 設定檔裡寫的是 TX／MTX。策略的門檻不變，只換算指標的商品。
+    indicator: str
     lots_per_entry: int
     # 加碼上限：PTS 一天的部位最多幾口，等待中的突破進場也算在內。
     max_position: int
@@ -110,6 +113,7 @@ def _build(raw: _Tracked) -> Config:
     return Config(
         auto_order_enabled=_switch(order["auto_enabled"], "order.auto_enabled"),
         product=_product(order["product"]),
+        indicator=_indicator(order["indicator"]),
         lots_per_entry=lots,
         max_position=max_position,
         discord_enabled=_switch(raw.section("discord")["enabled"], "discord.enabled"),
@@ -135,6 +139,15 @@ def _product(value: object) -> str:
             f"order.product 必須是 {'、'.join(PRODUCT_NAMES)} 其中之一，目前是 {value!r}"
         )
     return PRODUCT_NAMES[value]
+
+
+def _indicator(value: object) -> str:
+    """設定檔的指標商品名稱 → 報價代碼。只收 TX、MTX：打錯的話判斷就換了一個商品。"""
+    if not isinstance(value, str) or value not in INDICATOR_NAMES:
+        raise SettingsError(
+            f"order.indicator 必須是 {'、'.join(INDICATOR_NAMES)} 其中之一，目前是 {value!r}"
+        )
+    return INDICATOR_NAMES[value]
 
 
 def _switch(value: object, key: str) -> bool:

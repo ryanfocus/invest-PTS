@@ -12,7 +12,7 @@ from datetime import date
 
 import pytest
 
-from broker import TX_CODE, ProductListUnavailable
+from broker import MTX_CODE, TX_CODE, ProductListUnavailable
 from day_script import (SETTLEMENT_DAY, at, clock, contracts, make_config, minute, product_trade,
                         rally, run_day, trade, trading_tx)
 
@@ -288,6 +288,17 @@ def test_without_the_product_list_conditions_3_and_4_are_off_but_1_and_2_are_not
         "2026/11/09 08:50:00",
         FIRST_LOT,
     ]
+
+
+def test_with_the_small_contract_as_indicator_the_settlement_day_is_the_small_contracts():
+    """看小台時，結算週看的是小台近月的最後交易日（和大台同一天，但查的是指標商品自己的）。
+    商品清單裡偏偏少了小台近月：講出來的是小台，條件 3、4 停用。"""
+    without_mtx = {code: c for code, c in contracts().items() if code != MTX_CODE}
+    _, sent, _ = run_day(_breakout_day(), config=make_config(indicator=MTX_CODE),
+                         contracts=without_mtx)
+    assert sent[0].splitlines()[1] == (
+        "查不到商品清單裡小台近月的結算日：不知道今天是不是結算週，條件 3、4 停用。")
+    assert sent[1:] == [FIRST_LOT]
 
 
 def test_a_product_list_that_failed_at_first_is_fetched_again_a_minute_later():

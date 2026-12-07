@@ -10,7 +10,7 @@ import sys
 from datetime import date, datetime, time, timedelta
 
 import raw_market
-from broker import TxTrade, TxTradeCounts
+from broker import MTX_CODE, TX_CODE, IndicatorTrade, IndicatorTradeCounts
 from conftest import REPO_ROOT
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "tools"))
@@ -21,18 +21,18 @@ DAY = date(2026, 11, 17)
 OPEN = datetime.combine(DAY, time(8, 45))
 
 
-def _record(day, minutes, *, before_open=(), skip_counts=()):
+def _record(day, minutes, *, before_open=(), skip_counts=(), indicator=TX_CODE):
     """從 08:45 起每分鐘一根：(價格, 買進累計, 賣出累計)。成交在第 1 秒，累計筆數在第 50 秒收到。"""
-    writer = raw_market.RawMarketWriter(day)
+    writer = raw_market.RawMarketWriter(day, indicator)
     start = datetime.combine(day, time(8, 45))
     for k, (buy, sell) in enumerate(before_open):          # 08:40 起每分鐘一次
-        writer.counts(TxTradeCounts(datetime.combine(day, time(8, 40 + k)), buy, sell))
+        writer.counts(IndicatorTradeCounts(datetime.combine(day, time(8, 40 + k)), buy, sell))
     for i, (price, buy, sell) in enumerate(minutes):
         t = start + timedelta(minutes=i)
-        writer.trade(TxTrade(t + timedelta(seconds=1), price))
+        writer.trade(IndicatorTrade(t + timedelta(seconds=1), price))
         writer.confirm()
         if i not in skip_counts:
-            writer.counts(TxTradeCounts(t + timedelta(seconds=50), buy, sell))
+            writer.counts(IndicatorTradeCounts(t + timedelta(seconds=50), buy, sell))
     writer.close()
 
 
@@ -137,6 +137,23 @@ def test_without_arguments_every_recorded_day_is_reported_with_a_total():
     assert "多方 2 次、空方 1 次" in text
 
 
+def test_the_small_contracts_records_are_reported_on_their_own():
+    """看小台的日子記在 `MTX-*.csv`。小台與大台的筆數規模不同，合在一起算 ±1000 的分鐘數沒有意義：
+    預設只看大台，`--indicator MTX` 只看小台，合計也只合同一個商品。"""
+    _record(DAY, _bichai_day([0, 1500, 1700]))
+    _record(DAY + timedelta(days=1), _bichai_day([0, -1500, -1400]), indicator=MTX_CODE)
+
+    out = io.StringIO()
+    assert bichai_report.main([], out=out) == 0
+    assert "2026-11-17（二）" in out.getvalue() and "2026-11-18" not in out.getvalue()
+
+    out = io.StringIO()
+    assert bichai_report.main(["--indicator", "MTX"], out=out) == 0
+    text = out.getvalue()
+    assert "2026-11-18（三）" in text and "2026-11-17" not in text
+    assert "小台" in text.splitlines()[0]
+
+
 def test_a_day_without_a_record_is_said_so():
     code, text = _run(DAY)
     assert code == 1
@@ -146,7 +163,7 @@ def test_a_day_without_a_record_is_said_so():
 def test_nothing_recorded_yet_is_said_so():
     out = io.StringIO()
     assert bichai_report.main([], out=out) == 1
-    assert "還沒有任何原始行情記錄" in out.getvalue()
+    assert "還沒有任何大台的原始行情記錄" in out.getvalue()
 
 
 def test_the_tool_never_reads_logs_or_the_env_file():

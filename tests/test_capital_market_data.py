@@ -10,8 +10,8 @@ from itertools import islice
 
 import pytest
 
-from broker import (TMF_CODE, TX_CODE, Clock, ProductTrade, QuoteUnavailable, TxTrade,
-                    TxTradeCounts)
+from broker import (MTX_CODE, TMF_CODE, TX_CODE, Clock, ProductTrade, QuoteUnavailable, IndicatorTrade,
+                    IndicatorTradeCounts)
 from broker.capital import CapitalBroker
 from fake_skcom import (MTX_INDEX, TMF_INDEX, TX_INDEX, FakeSkcom, TickingClock, capital_broker,
                         tick_event, trade_info_event)
@@ -39,7 +39,7 @@ def test_the_connection_is_kept_alive_by_asking_for_the_server_time_every_15_sec
     08:40 到 08:45 開盤前常常沒有行情，而盤中程式一連跑四個半小時。"""
     skcom = FakeSkcom()
     now = TickingClock(datetime(2026, 11, 9, 8, 40, 0), timedelta(seconds=1))
-    _clocks(_broker(skcom, now=now).events(TMF_CODE), 46)          # 08:40:00–08:40:45
+    _clocks(_broker(skcom, now=now).events(TX_CODE, TMF_CODE), 46)          # 08:40:00–08:40:45
     assert len(_requests(skcom, "SKQuoteLib_RequestServerTime")) == 4   # :00 :15 :30 :45
 
 
@@ -55,7 +55,7 @@ def test_tx_ticks_become_trades_at_the_exchanges_time_and_real_price():
         tick_event(TX_INDEX, 20261109, 84501, 4501000),
         tick_event(TX_INDEX, 20261109, 100000, 4500050),
     ])
-    trades = [(e.time, e.price) for e in _market(_broker(skcom).events(TMF_CODE))]
+    trades = [(e.time, e.price) for e in _market(_broker(skcom).events(TX_CODE, TMF_CODE))]
     assert trades == [
         (datetime(2026, 11, 9, 8, 45, 0), 45000.0),
         (datetime(2026, 11, 9, 8, 45, 1), 45010.0),
@@ -70,7 +70,7 @@ def test_trial_match_ticks_before_the_open_are_not_trades():
         tick_event(TX_INDEX, 20261109, 83000, 4498100, simulate=1, history=True),
         tick_event(TX_INDEX, 20261109, 84500, 4498500, history=True),
     ])
-    trades = [(e.time, e.price) for e in _market(_broker(skcom).events(TMF_CODE))]
+    trades = [(e.time, e.price) for e in _market(_broker(skcom).events(TX_CODE, TMF_CODE))]
     assert trades == [(datetime(2026, 11, 9, 8, 45, 0), 44985.0)]
 
 
@@ -83,8 +83,8 @@ def test_ticks_from_another_trading_day_come_through_with_their_own_date():
         tick_event(TX_INDEX, 20261106, 134459, 4410000, history=True),
         tick_event(TMF_INDEX, 20261106, 134459, 4409000, history=True),
     ])
-    events = _market(_broker(skcom).events(TMF_CODE))
-    assert events == [TxTrade(datetime(2026, 11, 6, 13, 44, 59), 44100.0),
+    events = _market(_broker(skcom).events(TX_CODE, TMF_CODE))
+    assert events == [IndicatorTrade(datetime(2026, 11, 6, 13, 44, 59), 44100.0),
                       ProductTrade(datetime(2026, 11, 6, 13, 44, 59), 44090.0)]
 
 
@@ -96,7 +96,7 @@ def test_a_clock_event_comes_once_for_each_second_of_the_local_clock():
     沒有成交時也知道現在幾點——所以時鐘由 broker 用本機時間產生，每跨過一個整秒一次。"""
     start = datetime(2026, 11, 9, 8, 45, 0)
     broker = _broker(FakeSkcom(), now=TickingClock(start, timedelta(seconds=0.4)))
-    assert _clocks(broker.events(TMF_CODE), 3) == [
+    assert _clocks(broker.events(TX_CODE, TMF_CODE), 3) == [
         datetime(2026, 11, 9, 8, 45, 0, 0),
         datetime(2026, 11, 9, 8, 45, 1, 200000),
         datetime(2026, 11, 9, 8, 45, 2, 0),
@@ -113,15 +113,15 @@ def test_ticks_of_the_trading_product_become_product_trades():
         tick_event(TX_INDEX, 20261109, 84500, 4500000),
         tick_event(TMF_INDEX, 20261109, 84500, 4499000),
     ])
-    events = _market(_broker(skcom).events(TMF_CODE))
-    assert events == [TxTrade(datetime(2026, 11, 9, 8, 45), 45000.0),
+    events = _market(_broker(skcom).events(TX_CODE, TMF_CODE))
+    assert events == [IndicatorTrade(datetime(2026, 11, 9, 8, 45), 45000.0),
                       ProductTrade(datetime(2026, 11, 9, 8, 45), 44990.0)]
 
 
 def test_when_trading_tx_each_tx_tick_is_also_the_products_trade():
     skcom = FakeSkcom(market=[tick_event(TX_INDEX, 20261109, 84500, 4500000)])
-    events = _market(_broker(skcom).events(TX_CODE))
-    assert events == [TxTrade(datetime(2026, 11, 9, 8, 45), 45000.0),
+    events = _market(_broker(skcom).events(TX_CODE, TX_CODE))
+    assert events == [IndicatorTrade(datetime(2026, 11, 9, 8, 45), 45000.0),
                       ProductTrade(datetime(2026, 11, 9, 8, 45), 45000.0)]
 
 
@@ -131,7 +131,7 @@ def test_ticks_under_an_index_we_did_not_look_up_are_dropped_loudly_once(caplog)
     一週的實機紀錄（ticket 03）就白跑了。不能安靜，但也不必每一筆都講。"""
     skcom = FakeSkcom(market=[tick_event(MTX_INDEX, 20261109, 84500, 4500000),
                               tick_event(MTX_INDEX, 20261109, 84501, 4500100)])
-    assert _market(_broker(skcom).events(TMF_CODE)) == []
+    assert _market(_broker(skcom).events(TX_CODE, TMF_CODE)) == []
     assert caplog.text.count(f"索引 {MTX_INDEX}") == 1
 
 
@@ -145,13 +145,13 @@ def _requests(skcom: FakeSkcom, method: str) -> list[tuple]:
 def test_tx_and_the_trading_product_are_subscribed_on_their_own_pages():
     """一個 page 只能訂一檔（文件 4-4-3），從 0 開始。"""
     skcom = FakeSkcom()
-    _market(_broker(skcom).events(TMF_CODE))
+    _market(_broker(skcom).events(TX_CODE, TMF_CODE))
     assert _requests(skcom, "SKQuoteLib_RequestTicks") == [(0, TX_CODE), (1, TMF_CODE)]
 
 
 def test_trading_tx_subscribes_its_ticks_only_once():
     skcom = FakeSkcom()
-    _market(_broker(skcom).events(TX_CODE))
+    _market(_broker(skcom).events(TX_CODE, TX_CODE))
     assert _requests(skcom, "SKQuoteLib_RequestTicks") == [(0, TX_CODE)]
 
 
@@ -163,17 +163,33 @@ def test_tx_deal_counts_become_counts_stamped_with_the_time_they_arrived():
     所以時間是收到它的那一刻（本機時鐘）。"""
     skcom = FakeSkcom(market=[trade_info_event(buy_deals=1500, sell_deals=1620)])
     now = TickingClock(datetime(2026, 11, 9, 8, 45, 10), timedelta(seconds=0.1))
-    assert _market(_broker(skcom, now=now).events(TMF_CODE)) == [
-        TxTradeCounts(datetime(2026, 11, 9, 8, 45, 10), buy_count=1500, sell_count=1620)]
+    assert _market(_broker(skcom, now=now).events(TX_CODE, TMF_CODE)) == [
+        IndicatorTradeCounts(datetime(2026, 11, 9, 8, 45, 10), buy_count=1500, sell_count=1620)]
 
 
 def test_tx_deal_counts_are_subscribed_for_the_tx_day_session_code():
     """`psPageNo` 是 `[in] SHORT*`，comtypes 要的是 `ctypes.c_short`（官方範例的寫法），
     而且只回傳一個整數，不像 RequestTicks 回 `(page, 代碼)`。"""
     skcom = FakeSkcom()
-    _market(_broker(skcom).events(TMF_CODE))
+    _market(_broker(skcom).events(TX_CODE, TMF_CODE))
     [(page, code)] = _requests(skcom, "SKQuoteLib_RequestFutureTradeInfo")
     assert (page.value, code) == (0, TX_CODE)
+
+
+def test_with_the_small_contract_as_indicator_its_ticks_and_counts_are_subscribed():
+    """看小台時，訂的是小台的逐筆成交與累計成交筆數；小台的成交是指標商品的成交。
+    大台這一天沒有訂：它的索引認不得，成交略過。"""
+    skcom = FakeSkcom(market=[tick_event(MTX_INDEX, 20261109, 84500, 4500000),
+                              tick_event(TX_INDEX, 20261109, 84500, 4510000),
+                              trade_info_event(buy_deals=1500, sell_deals=1620)])
+    now = TickingClock(datetime(2026, 11, 9, 8, 45, 10), timedelta(seconds=0.1))
+    events = _market(_broker(skcom, now=now).events(MTX_CODE, TMF_CODE))
+    assert _requests(skcom, "SKQuoteLib_RequestTicks") == [(0, MTX_CODE), (1, TMF_CODE)]
+    [(page, code)] = _requests(skcom, "SKQuoteLib_RequestFutureTradeInfo")
+    assert (page.value, code) == (0, MTX_CODE)
+    assert events == [IndicatorTrade(datetime(2026, 11, 9, 8, 45), 45000.0),
+                      IndicatorTradeCounts(datetime(2026, 11, 9, 8, 45, 10),
+                                           buy_count=1500, sell_count=1620)]
 
 
 # --- 訂閱失敗 ---
@@ -190,13 +206,13 @@ def test_a_subscription_the_broker_refuses_is_quote_unavailable_with_its_message
     就講清楚是哪一步、群益怎麼說，而不是安靜地少一種事件。"""
     skcom = FakeSkcom(quote_codes={method: code})
     with pytest.raises(QuoteUnavailable, match=f"群益訊息{code}"):
-        _market(_broker(skcom).events(TMF_CODE))
+        _market(_broker(skcom).events(TX_CODE, TMF_CODE))
 
 
 def test_market_data_before_logging_in_is_quote_unavailable():
     broker = CapitalBroker("A100000000", "pw", com=FakeSkcom())
     with pytest.raises(QuoteUnavailable, match="尚未登入"):
-        next(broker.events(TMF_CODE))
+        next(broker.events(TX_CODE, TMF_CODE))
 
 
 def test_a_tick_whose_time_cannot_be_read_is_skipped_and_the_stream_goes_on(caplog):
@@ -206,7 +222,7 @@ def test_a_tick_whose_time_cannot_be_read_is_skipped_and_the_stream_goes_on(capl
         tick_event(TX_INDEX, 0, 84500, 4500000),
         tick_event(TX_INDEX, 20261109, 84501, 4501000),
     ])
-    trades = [(e.time, e.price) for e in _market(_broker(skcom).events(TMF_CODE))]
+    trades = [(e.time, e.price) for e in _market(_broker(skcom).events(TX_CODE, TMF_CODE))]
     assert trades == [(datetime(2026, 11, 9, 8, 45, 1), 45010.0)]
     assert "看不懂" in caplog.text
 
@@ -224,8 +240,8 @@ def test_a_quote_connection_that_drops_is_logged_and_the_clock_keeps_coming(capl
     skcom = FakeSkcom(market=[tick_event(TX_INDEX, 20261109, 84500, 4500000),
                               ("OnConnection", (code, 0))])
     now = TickingClock(datetime(2026, 11, 9, 8, 45, 0), timedelta(seconds=1))
-    stream = _broker(skcom, now=now).events(TMF_CODE)
+    stream = _broker(skcom, now=now).events(TX_CODE, TMF_CODE)
     assert [type(e).__name__ for e in islice(stream, 6)] == [
-        "Clock", "TxTrade", "Clock", "Clock", "Clock", "Clock"]
+        "Clock", "IndicatorTrade", "Clock", "Clock", "Clock", "Clock"]
     assert any(r.levelname == "WARNING" and f"代碼 {code}" in r.getMessage()
                and meaning in r.getMessage() for r in caplog.records)

@@ -18,6 +18,11 @@ import position_file
 import strategy
 
 _PRODUCT_TEXT = {TX_CODE: "大台", MTX_CODE: "小台", TMF_CODE: "微台"}
+
+
+def product_text(code: str) -> str:
+    """報價代碼的中文名（大台、小台、微台）：訊息與 log 講商品時用。"""
+    return _PRODUCT_TEXT[code]
 _DIRECTION_TEXT = {strategy.LONG: "做多", strategy.SHORT: "做空"}
 _SIDE_TEXT = {strategy.LONG: "買進", strategy.SHORT: "賣出"}
 # 平倉的委託：多單賣出、空單買進
@@ -258,11 +263,12 @@ def fill_not_on_file(*, at: datetime, record: position_file.PositionRecord,
     )
 
 
-def quote_outage(*, at: datetime, trade_at: datetime | None, counts_at: datetime | None,
-                 outage: timedelta) -> str:
+def quote_outage(*, at: datetime, indicator: str, trade_at: datetime | None,
+                 counts_at: datetime | None, outage: timedelta) -> str:
     """盤中報價中斷（規格第 38、53 條）。
 
-    兩路各寫最後一次收到的時刻：哪一路斷了，事後查原因時才有方向。今天還沒收到大台的成交，
+    兩路各寫最後一次收到的時刻：哪一路斷了，事後查原因時才有方向。斷的是指標商品（`indicator`）的
+    報價，講出是大台還是小台。今天還沒收到它的成交，
     可能只是臨時休市（颱風假）——程式到 13:20 之前分不出來，所以講明那可能就是原因。
 
     **不叫使用者做任何事**，所以沒有【要你處理】：使用者盤中在外面，碰不到這台電腦，「檢查網路」
@@ -276,7 +282,7 @@ def quote_outage(*, at: datetime, trade_at: datetime | None, counts_at: datetime
                if trade_at is None else "")
     return (
         f"PTS 盤中報價中斷超過 {int(outage.total_seconds() // 60)} 分鐘\n"
-        f"最後收到的大台成交：{trade_text}；累計成交筆數：{counts_text}\n"
+        f"最後收到的{_PRODUCT_TEXT[indicator]}成交：{trade_text}；累計成交筆數：{counts_text}\n"
         "報價恢復之前不會進場；恢復之後盤中程式自己接著判斷。已經有的部位照常了結（微台由 13:25 的"
         "出場程式平倉，大台、小台由券商 13:30 當沖強平），不必處理。\n"
         f"{day_off}"
@@ -285,19 +291,22 @@ def quote_outage(*, at: datetime, trade_at: datetime | None, counts_at: datetime
     )
 
 
-def entries_not_fully_judged(*, at: datetime, no_history: bool, no_settlement_day: bool,
-                             no_contract_for: str | None, log: str) -> str:
+def entries_not_fully_judged(*, at: datetime, indicator: str, no_history: bool,
+                             no_settlement_day: bool, no_contract_for: str | None,
+                             log: str) -> str:
     """到 08:50（條件 1、2 開始判斷）還有開盤前該查好的東西查不到（`intraday._Lookups`）。
 
     講清楚今天**哪些條件判斷不了**：不講的話，使用者分不出「今天沒有訊號」和「今天程式是瞎的」。
     通常什麼都不必做（多半是群益主機一時查不到，盤中程式每分鐘再查），所以標題沒有【要你處理】，
-    再指出想查原因時去哪裡看（`log`）。`no_contract_for` 是查不到近月合約的交易商品（自動下單打開時）。
+    再指出想查原因時去哪裡看（`log`）。`indicator` 是指標商品（1 分 K、結算日查的是它），
+    `no_contract_for` 是查不到近月合約的交易商品（自動下單打開時）。
     """
+    name = _PRODUCT_TEXT[indicator]
     missing = []
     if no_history:
-        missing.append("查不到前一個交易日的大台 1 分 K（昨收、RSI 暖身）：條件 1～4 都判斷不了。")
+        missing.append(f"查不到前一個交易日的{name} 1 分 K（昨收、RSI 暖身）：條件 1～4 都判斷不了。")
     if no_settlement_day:
-        missing.append("查不到商品清單裡大台近月的結算日：不知道今天是不是結算週，條件 3、4 停用。")
+        missing.append(f"查不到商品清單裡{name}近月的結算日：不知道今天是不是結算週，條件 3、4 停用。")
     if no_contract_for is not None:
         missing.append(f"查不到{_PRODUCT_TEXT[no_contract_for]}的近月合約（下單代碼）："
                        "條件成立也不能下單。")

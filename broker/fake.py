@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta
 from typing import Iterable, Iterator
 
 from broker import (
+    INDICATOR_CODES,
     PRODUCT_CODES,
     ContractInfo,
     FillQuery,
@@ -88,7 +89,9 @@ class FakeBroker:
         self.orders: list[OrderRequest] = []
         # `events(product)` 被要求訂閱的交易商品，依序。劇本用不到它，但真 broker 拿它去
         # 訂閱：流程訂錯商品，「部位不虧」看的就是別的商品的價格。
-        self.streamed: list[str] = []
+        self.streamed: list[str] = []          # 每次 events() 的交易商品
+        self.indicators: list[str] = []        # 每次 events() 的指標商品
+        self.bars_asked: list[tuple[date, str]] = []   # minute_bars() 問過的（日期, 指標商品）
 
     def login(self) -> None:
         self._login_error.next()
@@ -97,15 +100,20 @@ class FakeBroker:
         self._contracts_error.next()
         return dict(self._contracts)
 
-    def minute_bars(self, day: date) -> list[MinuteBar]:
+    def minute_bars(self, day: date, indicator: str) -> list[MinuteBar]:
+        """劇本裡那一天的 1 分 K。`indicator` 只檢查、記下，不使用（劇本只有一份）。"""
+        _check_indicator(indicator)
+        self.bars_asked.append((day, indicator))
         self._minute_bars_error.next()
         return list(self._minute_bars.get(day, []))
 
-    def events(self, product: str) -> Iterator[MarketEvent]:
-        """劇本裡的事件，依序。`product` 只檢查不使用：劇本本身已經決定了交易商品的成交，
-        但傳錯代碼的流程在真 broker 上會訂錯商品，不能在這裡默默放行。"""
+    def events(self, indicator: str, product: str) -> Iterator[MarketEvent]:
+        """劇本裡的事件，依序。`indicator`、`product` 只檢查、記下，不使用：劇本本身已經決定了
+        成交，但傳錯代碼的流程在真 broker 上會訂錯商品，不能在這裡默默放行。"""
+        _check_indicator(indicator)
         if product not in PRODUCT_CODES:
             raise ValueError(f"交易商品必須是 {PRODUCT_CODES} 其中之一，收到 {product!r}")
+        self.indicators.append(indicator)
         self.streamed.append(product)
         for event in self._events:
             if isinstance(event, ProductTrade):
@@ -152,6 +160,11 @@ class FakeBroker:
             # 真的 broker 認得出成交列就一定讀得到價格（讀不到是看不懂，算查詢失敗）
             raise AssertionError("查到成交卻沒有成交價：給 FillQuery(lots=…, avg_price=…)")
         return answer
+
+
+def _check_indicator(indicator: str) -> None:
+    if indicator not in INDICATOR_CODES:
+        raise ValueError(f"指標商品必須是 {INDICATOR_CODES} 其中之一，收到 {indicator!r}")
 
 
 class _Failures:

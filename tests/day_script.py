@@ -15,7 +15,7 @@ import os
 from datetime import date, datetime, timedelta
 
 from broker import (BUY, MTX_CODE, TMF_CODE, TX_CODE, Clock, ContractInfo, MinuteBar,
-                    OrderRequest, ProductTrade, TxTrade, TxTradeCounts)
+                    OrderRequest, ProductTrade, IndicatorTrade, IndicatorTradeCounts)
 from broker.fake import FakeBroker
 from recording import RecordingNotifier
 import intraday
@@ -50,12 +50,12 @@ def clock(t: datetime) -> Clock:
     return Clock(t)
 
 
-def trade(t: datetime, price: float) -> TxTrade:
-    return TxTrade(t, float(price))
+def trade(t: datetime, price: float) -> IndicatorTrade:
+    return IndicatorTrade(t, float(price))
 
 
-def counts(t: datetime, buy: int, sell: int) -> TxTradeCounts:
-    return TxTradeCounts(t, buy_count=buy, sell_count=sell)
+def counts(t: datetime, buy: int, sell: int) -> IndicatorTradeCounts:
+    return IndicatorTradeCounts(t, buy_count=buy, sell_count=sell)
 
 
 def product_trade(t: datetime, price: float) -> ProductTrade:
@@ -80,13 +80,13 @@ def whole_morning(day: date = DAY) -> list:
         events.append(Clock(t))
         if open_at <= t < end_at and t.second % 10 == 0:
             minute_index = int((t - open_at).total_seconds()) // 60
-            events.append(TxTrade(t, 45000.0 + minute_index + t.second // 10))
+            events.append(IndicatorTrade(t, 45000.0 + minute_index + t.second // 10))
         if open_at <= t < end_at and t.second % 10 == 5:
             minute_index = int((t - open_at).total_seconds()) // 60
             events.append(ProductTrade(t, 44900.0 + minute_index))
         if t < end_at and t.second % 30 == 0:
             k += 1
-            events.append(TxTradeCounts(t, buy_count=k, sell_count=2 * k))
+            events.append(IndicatorTradeCounts(t, buy_count=k, sell_count=2 * k))
         t += timedelta(seconds=1)
     return events
 
@@ -121,12 +121,12 @@ def minute(hhmm: str, open_: float, close: float, *, bichai: int | None = None,
     一分鐘（或一筆成交），最後那根才會被判斷到。
     """
     base = datetime.combine(day, datetime.strptime(hhmm, "%H:%M").time())
-    events: list = [Clock(base), TxTrade(base, float(open_))]
+    events: list = [Clock(base), IndicatorTrade(base, float(open_))]
     if bichai is not None:
         buy = 20000
-        events.append(TxTradeCounts(base + timedelta(seconds=20), buy_count=buy,
+        events.append(IndicatorTradeCounts(base + timedelta(seconds=20), buy_count=buy,
                                     sell_count=buy + bichai))
-    events.append(TxTrade(base + timedelta(seconds=30), float(close)))
+    events.append(IndicatorTrade(base + timedelta(seconds=30), float(close)))
     events.append(ProductTrade(base + timedelta(seconds=40),
                                float(close if product is None else product)))
     return events
@@ -148,14 +148,14 @@ def rally(start: str, n: int, *, open_: float = 45100, step: float = 10, bichai:
 
 def trading_tx(events: list) -> list:
     """交易商品就是大台時 broker 送來的樣子：大台的每一筆成交同時也是交易商品的成交，
-    群益先送 TxTrade、緊接著送一筆同時同價的 ProductTrade（broker/capital.py 的逐筆成交）。
+    群益先送 IndicatorTrade、緊接著送一筆同時同價的 ProductTrade（broker/capital.py 的逐筆成交）。
     原劇本裡另外寫的交易商品成交全部拿掉——大台不會有不屬於大台成交的「交易商品成交」。"""
     out: list = []
     for event in events:
         if isinstance(event, ProductTrade):
             continue
         out.append(event)
-        if isinstance(event, TxTrade):
+        if isinstance(event, IndicatorTrade):
             out.append(ProductTrade(event.time, event.price))
     return out
 
@@ -164,7 +164,7 @@ def replayed(events: list) -> list:
     """群益第一次訂閱時回補的當天成交：只有成交（大台與交易商品），帶的是交易所當時的時間；
     沒有時鐘，也沒有累計筆數（筆數沒有歷史，只有現在的累計值）。晚啟動或重啟時，
     這一段會在第一個時鐘之後一口氣送來。"""
-    return [e for e in events if isinstance(e, (TxTrade, ProductTrade))]
+    return [e for e in events if isinstance(e, (IndicatorTrade, ProductTrade))]
 
 
 # ── 當掉與重啟（ticket 09）────────────────────────────────────────────────
@@ -187,8 +187,8 @@ def restarted_at(events: list, t: datetime) -> list:
 def make_config(**overrides) -> settings.Config:
     """使用者的設定。**預設不下單**（模擬模式）：會下單的測試自己寫明
     `auto_order_enabled=True`，哪些測試會碰下單 API 在測試碼裡看得見（invest-os 的前例）。"""
-    values = dict(auto_order_enabled=False, product=TMF_CODE, lots_per_entry=1,
-                  max_position=20, discord_enabled=True)
+    values = dict(auto_order_enabled=False, product=TMF_CODE, indicator=TX_CODE,
+                  lots_per_entry=1, max_position=20, discord_enabled=True)
     values.update(overrides)
     return settings.Config(**values)
 

@@ -55,8 +55,9 @@ from broker import (
     ProductListUnavailable,
     ProductTrade,
     QuoteUnavailable,
-    TxTrade,
-    TxTradeCounts,
+    IndicatorTrade,
+    IndicatorTradeCounts,
+    MTX_CODE,
     TX_CODE,
     ensure_before_deadline,
     ensure_sendable,
@@ -115,7 +116,8 @@ _PRICE_SCALE = 100
 _KEEPALIVE = timedelta(seconds=15)
 
 # 1 分 K 歷史的查詢參數（文件 4-4-24）。AM 盤由 sTradeSession 選，代碼不帶 AM。
-_KLINE_CODE = "TX00"
+# 指標商品（報價代碼）→ K 線代碼。小台的 `MTX00` 照大台的寫法類推，還沒實機查過（ticket 14）。
+_KLINE_CODES = {TX_CODE: "TX00", MTX_CODE: "MTX00"}
 _KLINE_MINUTES = 0          # sKLineType：0 分線
 _KLINE_NEW_FORMAT = 1       # sOutType：1 新版（價格已處理過小數點）
 _KLINE_AM_SESSION = 1       # sTradeSession：1 AM 盤（日盤）
@@ -251,6 +253,7 @@ class _QuoteEvents:
         # 商品的系統索引 → 報價代碼。逐筆成交事件只帶索引，不帶代碼。
         self.tick_codes: dict[int, str] = {}
         self.product = ""
+        self.indicator = ""
         # 這一輪訊息幫浦開始的時刻。累計筆數事件沒有時間，用它當「收到的時刻」。
         self.received_at = datetime.min
         self.trade_info_seen = False
@@ -299,8 +302,8 @@ class _QuoteEvents:
                            nDate, nTimehms)
             return
         price = nClose / _PRICE_SCALE
-        if code == TX_CODE:
-            self.market.append(TxTrade(t, price))
+        if code == self.indicator:
+            self.market.append(IndicatorTrade(t, price))
         if code == self.product:
             self.market.append(ProductTrade(t, price))
 
@@ -324,7 +327,7 @@ class _QuoteEvents:
     def OnNotifyFutureTradeInfoLONG(self, bstrStockNo, sMarketNo, nStockIdx, nBuyTotalCount,
                                     nSellTotalCount, nBuyTotalQty, nSellTotalQty,
                                     nBuyDealTotalCount, nSellDealTotalCount):
-        """大台的累計筆數（文件 4-4-q）。筆差用的是最後兩個：**成交**買進／賣出筆數。
+        """指標商品的累計筆數（文件 4-4-q）。筆差用的是最後兩個：**成交**買進／賣出筆數。
         前四個是**委託**的筆數與口數，名字很像，用錯不會報錯，但筆差就完全不是同一個東西。
 
         事件沒有日期也沒有時間，所以時間是收到它的時刻。從什麼時候開始累計、多久推一次，
@@ -334,7 +337,7 @@ class _QuoteEvents:
             self.trade_info_seen = True
             # 文件沒說回來的代碼是 TX00AM 還是別的寫法；第一次實機時看一眼
             logger.info("第一筆累計成交筆數：代碼 %s", bstrStockNo)
-        self.market.append(TxTradeCounts(self.received_at, buy_count=nBuyDealTotalCount,
+        self.market.append(IndicatorTradeCounts(self.received_at, buy_count=nBuyDealTotalCount,
                                          sell_count=nSellDealTotalCount))
 
 
@@ -534,8 +537,9 @@ class CapitalBroker:
 
     # --- 行情 ---
 
-    def minute_bars(self, day: date) -> list[MinuteBar]:
-        """指定交易日的大台日盤 1 分 K（細節與出處見 docs/capital-api.md 第 3 節）。
+    def minute_bars(self, day: date, indicator: str) -> list[MinuteBar]:
+        """指定交易日、指標商品 `indicator`（報價代碼）的日盤 1 分 K（細節與出處見
+        docs/capital-api.md 第 3 節）。
 
         `SKQuoteLib_RequestKLineAMByDate(TX00, 0 分線, 1 新版格式, 1 AM 盤, 日期, 日期, 1 分)`，
         從 `OnNotifyKLineData` 一列一列收，收到結束通知才算齊。盤別由 `sTradeSession`
@@ -551,7 +555,7 @@ class CapitalBroker:
         if self._center is None:
             raise QuoteUnavailable("尚未登入，不能查 1 分 K")
         try:
-            return self._query_minute_bars(day)
+            return self._query_minute_bars(day, indicator)
         except QuoteUnavailable:
             raise
         except ProductListUnavailable as exc:
@@ -560,37 +564,40 @@ class CapitalBroker:
             raise QuoteUnavailable(
                 f"查 1 分 K 時元件發生錯誤（{type(exc).__name__}）：{exc}") from exc
 
-    def _query_minute_bars(self, day: date) -> list[MinuteBar]:
+    def _query_minute_bars(self, day: date, indicator: str) -> list[MinuteBar]:
         self._ensure_quote_connection()
         events = self._quote_events
         events.kline_rows = []
         events.kline_done = False
         ymd = f"{day:%Y%m%d}"
+        kline_code = _KLINE_CODES[indicator]
         code = self._quote.SKQuoteLib_RequestKLineAMByDate(
-            _KLINE_CODE, _KLINE_MINUTES, _KLINE_NEW_FORMAT, _KLINE_AM_SESSION, ymd, ymd, 1)
+            kline_code, _KLINE_MINUTES, _KLINE_NEW_FORMAT, _KLINE_AM_SESSION, ymd, ymd, 1)
         if code != 0:
-            raise QuoteUnavailable(f"查 {day:%Y/%m/%d} 的大台 1 分 K 失敗，{self._message(code)}")
+            raise QuoteUnavailable(
+                f"查 {day:%Y/%m/%d} 的 {kline_code} 1 分 K 失敗，{self._message(code)}")
         if not self._pump_until(lambda: events.kline_done, self._connect_timeout):
             raise QuoteUnavailable(
-                f"{self._connect_timeout:.0f} 秒內沒有收齊 {day:%Y/%m/%d} 的大台 1 分 K"
+                f"{self._connect_timeout:.0f} 秒內沒有收齊 {day:%Y/%m/%d} 的 {kline_code} 1 分 K"
                 f"（收到 {len(events.kline_rows)} 根，沒有結束通知）")
         bars = parse_minute_bars(events.kline_rows, day)
         if bars:
             # 原始的第一列與最後一列留在 log：實機時要看群益標的是起點還是終點
-            logger.info("%s 的大台 1 分 K：%d 根（群益的第一列 %r，最後一列 %r）",
-                        f"{day:%Y/%m/%d}", len(bars), events.kline_rows[0],
+            logger.info("%s 的 %s 1 分 K：%d 根（群益的第一列 %r，最後一列 %r）",
+                        f"{day:%Y/%m/%d}", kline_code, len(bars), events.kline_rows[0],
                         events.kline_rows[-1])
         return bars
 
-    def events(self, product: str) -> Iterator[MarketEvent]:
-        """訂閱大台與交易商品 `product` 的行情，依收到的順序產生行情事件。串流不會自己結束。
+    def events(self, indicator: str, product: str) -> Iterator[MarketEvent]:
+        """訂閱指標商品 `indicator`（大台或小台）與交易商品 `product` 的行情，依收到的順序產生
+        行情事件。串流不會自己結束。
 
         訂閱三樣東西（細節與出處見 docs/capital-api.md 第 1、2、4 節）：
 
-          * 大台的逐筆成交（`RequestTicks`）→ `TxTrade`。第一次訂閱會先回補當天的成交，
+          * 指標商品的逐筆成交（`RequestTicks`）→ `IndicatorTrade`。第一次訂閱會先回補當天的成交，
             休市時回補的是最近一個日盤。
-          * 交易商品的逐筆成交 → `ProductTrade`。交易大台時同一筆成交兩種事件各一個。
-          * 大台的累計成交筆數（`RequestFutureTradeInfo`）→ `TxTradeCounts`。
+          * 交易商品的逐筆成交 → `ProductTrade`。交易的就是指標商品時同一筆成交兩種事件各一個。
+          * 指標商品的累計成交筆數（`RequestFutureTradeInfo`）→ `IndicatorTradeCounts`。
 
         另外每跨過本機時鐘的一個整秒產生一個 `Clock`：群益沒有每秒一次的事件
         （`OnTimer` 每分鐘一次），而 13:20 收工、報價中斷偵測在沒有成交時也要知道現在幾點。
@@ -604,7 +611,8 @@ class CapitalBroker:
         except ProductListUnavailable as exc:
             raise QuoteUnavailable(str(exc)) from exc
         self._quote_events.product = product
-        for page, code in enumerate(dict.fromkeys((TX_CODE, product))):
+        self._quote_events.indicator = indicator
+        for page, code in enumerate(dict.fromkeys((indicator, product))):
             _, ret = self._quote.SKQuoteLib_RequestTicks(page, code)
             if ret != 0:
                 raise QuoteUnavailable(f"訂閱 {code} 的逐筆成交失敗，{self._message(ret)}")
@@ -613,9 +621,9 @@ class CapitalBroker:
                 raise QuoteUnavailable(f"查不到 {code} 的商品資料，{self._message(ret)}")
             self._quote_events.tick_codes[stock.nStockIdx] = code
             logger.info("已訂閱 %s 的逐筆成交（page %d，索引 %s）", code, page, stock.nStockIdx)
-        ret = self._quote.SKQuoteLib_RequestFutureTradeInfo(ctypes.c_short(0), TX_CODE)
+        ret = self._quote.SKQuoteLib_RequestFutureTradeInfo(ctypes.c_short(0), indicator)
         if ret != 0:
-            raise QuoteUnavailable(f"訂閱 {TX_CODE} 的累計成交筆數失敗，{self._message(ret)}")
+            raise QuoteUnavailable(f"訂閱 {indicator} 的累計成交筆數失敗，{self._message(ret)}")
         last_second = None
         last_keepalive: datetime | None = None
         while True:

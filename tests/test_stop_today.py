@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from broker import SELL, FillQuery, FillUnknown, LoginFailed, OrderFailed
+from broker import TX_CODE, SELL, FillQuery, FillUnknown, LoginFailed, OrderFailed
 from broker.fake import FakeBroker
 from conftest import REPO_ROOT
 from day_script import (DAY, PREVIOUS_DAY, at, calm_history, clock, contracts,
@@ -249,8 +249,8 @@ class _Meanwhile(FakeBroker):
         self._do = do
         self.done = False
 
-    def events(self, product):
-        for event in super().events(product):
+    def events(self, indicator, product):
+        for event in super().events(indicator, product):
             if not self.done and event.time >= self._at:
                 self.done = True
                 self._do()
@@ -292,7 +292,7 @@ def test_after_the_stop_record_appears_the_intraday_program_enters_no_more(marke
     assert [o.lots for o in broker.orders] == [1, 1]
     assert _times(sent) == ["2026/11/09 08:50:00", "2026/11/09 08:51:00"]
     assert os.path.exists(intraday.stop_seen_path(DAY))
-    assert raw_market.read(DAY)[-1] == trade(at("08:53:00"), 45180)
+    assert raw_market.read(DAY, TX_CODE)[-1] == trade(at("08:53:00"), 45180)
 
 
 @pytest.mark.parametrize("content", [b"", b"\xff\xfe\xfa"], ids=["空檔", "讀不懂"])
@@ -312,7 +312,7 @@ def test_a_stop_record_caught_half_written_still_stops_entries_without_crashing(
     assert [o.lots for o in broker.orders] == [1, 1]
     assert _times(outcome_sent) == ["2026/11/09 08:50:00", "2026/11/09 08:51:00"]
     assert os.path.exists(intraday.stop_seen_path(DAY))
-    assert raw_market.read(DAY)[-1] == trade(at("08:53:00"), 45180)
+    assert raw_market.read(DAY, TX_CODE)[-1] == trade(at("08:53:00"), 45180)
 
 
 def test_a_confirmation_that_could_not_be_written_is_written_again_later():

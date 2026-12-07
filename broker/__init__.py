@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Iterator, Protocol, Union, runtime_checkable
 
-# 報價代碼（近月連續、日盤）。PTS 的指標一律看大台；交易商品三選一。
+# 報價代碼（近月連續、日盤）。指標商品看大台或小台（設定檔選，GLOSSARY「指標商品」）；交易商品三選一。
 #
 # ⚠️ **必須帶 `AM` 後綴**。群益對同一商品提供兩套代碼，不帶後綴的是全盤（含夜盤），
 #    開盤價會是夜盤的開盤價。用錯不會報錯、數值也完全合理，但每天都會靜默失準
@@ -35,6 +35,9 @@ PRODUCT_CODES = (TX_CODE, MTX_CODE, TMF_CODE)
 
 # 使用者在設定檔裡寫的名字 → 報價代碼。名字取期交所的商品代號，使用者認得。
 PRODUCT_NAMES = {"TX": TX_CODE, "MTX": MTX_CODE, "TMF": TMF_CODE}
+# 指標商品只能是大台或小台：策略的門檻（筆差 ±1000…）不變，只換算指標的商品。
+INDICATOR_NAMES = {"TX": TX_CODE, "MTX": MTX_CODE}
+INDICATOR_CODES = tuple(INDICATOR_NAMES.values())
 
 # 期交所對**每筆市價委託**的口數上限：一般交易時段 10 口（自 108/5/27 起）。
 # PTS 只送市價 IOC、只在日盤交易，所以每一筆委託都受它限制；超過會被退單，
@@ -260,7 +263,7 @@ def ensure_before_deadline(request: OrderRequest, now: datetime) -> None:
 #
 #   * 群益沒有每秒一次的事件（`OnTimer` 每分鐘一次），`Clock` 由 broker 在訊息幫浦
 #     迴圈裡用本機時鐘產生。
-#   * 筆差的來源 `OnNotifyFutureTradeInfoLONG` 沒有日期也沒有時間，`TxTradeCounts`
+#   * 筆差的來源 `OnNotifyFutureTradeInfoLONG` 沒有日期也沒有時間，`IndicatorTradeCounts`
 #     的時間是 broker 收到它的時刻。
 #   * 成交價來自逐筆成交（`OnNotifyTicksLONG`），帶的是交易所的時間。試撮（`nSimulate=1`）
 #     由 broker 濾掉；**不是今天的回補照樣送出**，日期留在時間上——「報價屬於前一個交易日」
@@ -277,16 +280,16 @@ class Clock:
 
 
 @dataclass(frozen=True)
-class TxTrade:
-    """大台的一筆成交。組 1 分 K、盯突破進場的觸發價都用它。"""
+class IndicatorTrade:
+    """指標商品（大台或小台）的一筆成交。組 1 分 K、盯突破進場的觸發價都用它。"""
 
     time: datetime
     price: float
 
 
 @dataclass(frozen=True)
-class TxTradeCounts:
-    """大台到這一刻為止的**累計**成交買進／賣出筆數。筆差 = 賣出筆數 − 買進筆數。
+class IndicatorTradeCounts:
+    """指標商品到這一刻為止的**累計**成交買進／賣出筆數。筆差 = 賣出筆數 − 買進筆數。
 
     累計起點（08:45？含夜盤？）還不知道，要等 ticket 03 的實機紀錄回答。
     """
@@ -298,18 +301,18 @@ class TxTradeCounts:
 
 @dataclass(frozen=True)
 class ProductTrade:
-    """交易商品的一筆成交。「部位不虧」用它當現價。交易大台時與 TxTrade 是同一筆。"""
+    """交易商品的一筆成交。「部位不虧」用它當現價。交易的就是指標商品時與 IndicatorTrade 是同一筆。"""
 
     time: datetime
     price: float
 
 
-MarketEvent = Union[Clock, TxTrade, TxTradeCounts, ProductTrade]
+MarketEvent = Union[Clock, IndicatorTrade, IndicatorTradeCounts, ProductTrade]
 
 
 @dataclass(frozen=True)
 class MinuteBar:
-    """大台日盤的一根 1 分 K。`start` 是這根 K 棒開始的那一分鐘（08:45 那根是 08:45）。
+    """指標商品日盤的一根 1 分 K。`start` 是這根 K 棒開始的那一分鐘（08:45 那根是 08:45）。
 
     券商 K 線標的是起點還是終點，文件沒寫（ticket 02 實機核對）；不管它怎麼標，
     進到這個型別時一律換算成起點。
@@ -339,11 +342,12 @@ class Broker(Protocol):
     def get_contracts(self) -> dict[str, ContractInfo]:
         """大台、小台、微台的近月下單代碼與最後交易日，以報價代碼為鍵。"""
 
-    def minute_bars(self, day: date) -> list[MinuteBar]:
-        """指定交易日的大台日盤 1 分 K，依時間排序。那天沒有資料就是空的。"""
+    def minute_bars(self, day: date, indicator: str) -> list[MinuteBar]:
+        """指定交易日、指標商品 `indicator`（`INDICATOR_CODES` 之一）的日盤 1 分 K，依時間排序。
+        那天沒有資料就是空的。"""
 
-    def events(self, product: str) -> Iterator[MarketEvent]:
-        """訂閱大台與交易商品 `product`（報價代碼），依序產生行情事件。
+    def events(self, indicator: str, product: str) -> Iterator[MarketEvent]:
+        """訂閱指標商品 `indicator` 與交易商品 `product`（報價代碼），依序產生行情事件。
 
         真 broker 的串流不會自己結束，由呼叫端在 13:20 停止取用。
         """

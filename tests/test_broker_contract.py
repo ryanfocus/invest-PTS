@@ -20,8 +20,8 @@ from broker import (
     MinuteBar,
     OrderFailed,
     ProductTrade,
-    TxTrade,
-    TxTradeCounts,
+    IndicatorTrade,
+    IndicatorTradeCounts,
 )
 from broker.fake import FakeBroker
 from day_script import contracts, order_request
@@ -107,7 +107,7 @@ def test_the_fake_fills_everything_at_the_last_traded_price_by_default():
     t = datetime(2026, 11, 9, 8, 50)
     fake = FakeBroker(contracts=contracts(), events=[ProductTrade(t, 45010.0),
                                                    ProductTrade(t, 45012.0)])
-    for _ in fake.events(TMF_CODE):
+    for _ in fake.events(TX_CODE, TMF_CODE):
         pass
     result = fake.place_order(order_request(lots=2))
     assert (result.filled_lots, result.avg_price) == (2, 45012.0)
@@ -148,9 +148,9 @@ def test_a_fake_without_a_price_refuses_to_invent_one():
 
 def test_the_fake_replays_the_days_events_in_order():
     t = datetime(2026, 11, 9, 8, 45)
-    script = [Clock(t), TxTrade(t, 45000.0), TxTradeCounts(t, buy_count=10, sell_count=12),
+    script = [Clock(t), IndicatorTrade(t, 45000.0), IndicatorTradeCounts(t, buy_count=10, sell_count=12),
               ProductTrade(t, 45001.0)]
-    assert list(FakeBroker(events=script).events(TMF_CODE)) == script
+    assert list(FakeBroker(events=script).events(TX_CODE, TMF_CODE)) == script
 
 
 @pytest.mark.parametrize("product", ["TMF", "TX00", ""])
@@ -158,15 +158,24 @@ def test_the_fake_refuses_to_stream_a_product_code_the_real_broker_would_not_sub
     """劇本已經決定了交易商品的成交，假 broker 用不到這個參數——但真 broker 拿它去訂閱，
     流程傳錯代碼（設定檔的名字 TMF、不帶 AM 的全盤代碼）在實機上就是訂錯商品。"""
     with pytest.raises(ValueError, match="交易商品"):
-        next(FakeBroker(events=[Clock(datetime(2026, 11, 9, 8, 45))]).events(product))
+        next(FakeBroker(events=[Clock(datetime(2026, 11, 9, 8, 45))]).events(TX_CODE, product))
+
+
+@pytest.mark.parametrize("indicator", ["TMF", "TM0000AM", "MTX00", ""])
+def test_the_fake_refuses_an_indicator_the_real_broker_would_not_subscribe(indicator):
+    """指標商品只能是大台或小台的日盤代碼。微台、全盤代碼、設定檔的名字都擋。"""
+    with pytest.raises(ValueError, match="指標商品"):
+        next(FakeBroker(events=[Clock(datetime(2026, 11, 9, 8, 45))]).events(indicator, TMF_CODE))
+    with pytest.raises(ValueError, match="指標商品"):
+        FakeBroker().minute_bars(date(2026, 11, 6), indicator)
 
 
 def test_the_fake_returns_the_minute_bars_of_the_day_asked_for():
     """暖身 RSI、取昨收、重啟時補回今天的 K 棒，都從這裡拿（ticket 04、09）。"""
     bar = MinuteBar(datetime(2026, 11, 6, 13, 44), 45000.0, 45010.0, 44990.0, 45005.0)
     fake = FakeBroker(minute_bars={date(2026, 11, 6): [bar]})
-    assert fake.minute_bars(date(2026, 11, 6)) == [bar]
-    assert fake.minute_bars(date(2026, 11, 5)) == []
+    assert fake.minute_bars(date(2026, 11, 6), TX_CODE) == [bar]
+    assert fake.minute_bars(date(2026, 11, 5), TX_CODE) == []
 
 
 def test_the_fake_can_fail_to_log_in_or_to_list_products():

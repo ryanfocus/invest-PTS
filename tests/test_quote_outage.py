@@ -9,6 +9,7 @@
 import logging
 from datetime import timedelta
 
+from broker import MTX_CODE
 from broker.fake import FakeBroker
 from day_script import (PREVIOUS_DAY, at, clock, counts, make_config, minute, product_trade,
                         rally, run_day, trade)
@@ -76,6 +77,16 @@ def test_no_entries_while_quotes_are_down_and_one_alert_after_three_minutes():
         "出場程式平倉，大台、小台由券商 13:30 當沖強平），不必處理。\n"
         "今天之後再中斷，不另外通知。\n"
         "2026/11/09 08:53:20")
+
+
+def test_with_the_small_contract_as_indicator_the_alert_names_it():
+    """看小台時，斷掉的是小台的報價：告警講小台，事後查原因才不會去看大台。"""
+    events = (rally("08:45", 6) + _silence("08:50:40", "08:54:50")
+              + rally("08:55", 7, open_=45200) + [trade(at("09:02:00"), 45280)])
+    _, sent = _run(events, config=make_config(indicator=MTX_CODE))
+    outages = [m for m in sent if m.startswith(_OUTAGE)]
+    assert [m.splitlines()[1] for m in outages] == [
+        "最後收到的小台成交：08:50:30；累計成交筆數：08:50:20"]
 
 
 def test_an_outage_shorter_than_three_minutes_is_not_reported():

@@ -1,4 +1,5 @@
-"""盤中程式：每個交易日 08:40 啟動，收大台行情、組 1 分 K、存原始行情、判斷進場，13:20 結束。
+"""盤中程式：每個交易日 08:40 啟動，收指標商品（大台或小台，GLOSSARY「指標商品」）的行情、組 1 分 K、
+存原始行情、判斷進場，13:20 結束。下面講「大台」的地方，看小台的日子就是小台（`config.indicator`）。
 
 用法（在專案根目錄）：
 
@@ -85,7 +86,7 @@
 
 事件上的時間有兩種來源，這裡刻意分開用：
 
-  * **成交（TxTrade）帶的是交易所的時間**。K 棒的分界只看它：K 棒要和看盤軟體一致，
+  * **成交（IndicatorTrade）帶的是交易所的時間**。K 棒的分界只看它：K 棒要和看盤軟體一致，
     而本機時鐘和交易所差個一兩秒，就會把每一分鐘最後幾秒的成交切到下一根。
   * **時鐘（Clock）與累計筆數帶的是本機收到的時刻**。13:20 收工看它們，因為沒有成交的
     時候也要收工（臨時休市那天正是一筆今天的成交都沒有）。
@@ -121,9 +122,9 @@ import settings
 import sim_position
 import state_files
 import strategy
-from broker import (BUY, SELL, TX_CODE, Broker, BrokerError, Clock, ContractInfo,
+from broker import (BUY, SELL, Broker, BrokerError, Clock, ContractInfo,
                     FillUnknown, LoginFailed, OrderFailed, OrderRequest, PastDeadline,
-                    ProductTrade, TxTrade, TxTradeCounts)
+                    ProductTrade, IndicatorTrade, IndicatorTradeCounts)
 from raw_market import RawMarketWriter
 
 logger = logging.getLogger(__name__)
@@ -253,17 +254,18 @@ def run(broker: Broker, config: settings.Config, *, today: date,
         trading.orders = _Orders(broker, today, record.contract, record)
     # 昨收與 RSI 暖身、結算日、下單合約（近月，結算日當天就是當天到期的那個，規格第 9 條）在開盤
     # 前查好；查不到不中止，每分鐘再查（`_Lookups`）
-    lookups = _Lookups(broker, trading, today, product=product,
+    indicator = config.indicator
+    lookups = _Lookups(broker, trading, today, product=product, indicator=indicator,
                        need_contract=live and record is None and not unreadable)
     if live and not trading.stopped:
         _prepare_orders(broker)
     end_at = datetime.combine(today, ENTRY_CUTOFF)
     # 盤中重啟：今天稍早收到的行情在原始行情檔裡，K 棒與筆差從那裡接著組（見 `_Restored`）
-    restored = _Restored(raw_market.read(today))
+    restored = _Restored(raw_market.read(today, indicator))
     state = restored.state
     bars: list[indicators.ClosedBar] = list(restored.bars)
-    raw = RawMarketWriter(today)
-    watch = _QuoteWatch(today)
+    raw = RawMarketWriter(today, indicator)
+    watch = _QuoteWatch(today, indicator)
     confirmed = restored.confirmed  # 收到今天日盤的成交了（重啟前那一輪收到的也算）
     if confirmed:
         raw.confirm()
@@ -308,13 +310,13 @@ def run(broker: Broker, config: settings.Config, *, today: date,
 
     ending = Ending.STREAM_ENDED
     try:
-        for event in broker.events(product):
-            if isinstance(event, (TxTrade, ProductTrade)) and event.time.date() != today:
+        for event in broker.events(indicator, product):
+            if isinstance(event, (IndicatorTrade, ProductTrade)) and event.time.date() != today:
                 # 不屬於今天的成交：不組 K 棒、不記、也不拿它的時間當「現在」
-                if isinstance(event, TxTrade):
+                if isinstance(event, IndicatorTrade):
                     other_day = event.time.date()
                 continue
-            if isinstance(event, TxTrade) and restored.covers(event):
+            if isinstance(event, IndicatorTrade) and restored.covers(event):
                 continue    # 重啟前那一輪就收過、記過、組進 K 棒了
             # 只有第一個事件會做事：上一輪送出進場單之後、告警之前就停了，這一輪替它告警
             trading.report_uncertain_entry_left_by_last_run(event.time)
@@ -342,13 +344,13 @@ def run(broker: Broker, config: settings.Config, *, today: date,
                     trading.cancel_breakout("報價中斷")
                     if outage.notify:
                         _send(config, notify, outage.message)
-            if isinstance(event, TxTrade):
+            if isinstance(event, IndicatorTrade):
                 if not confirmed and indicators.in_day_session(event.time):
                     confirmed = True
                     raw.confirm()
                 raw.trade(event)
-                if product == TX_CODE:
-                    # 交易大台時，這一筆就是交易商品的成交。群益對同一筆先送 TxTrade、再送
+                if product == indicator:
+                    # 交易的就是指標商品時，這一筆就是交易商品的成交。群益對同一筆先送 IndicatorTrade、再送
                     # ProductTrade；等後者才更新現價的話，下面的判斷與盯價都會成交在**前一筆**，
                     # 同一個商品就出現「觸發在 45180、成交在 45175」這種不可能的結果。
                     trading.product_price = event.price
@@ -357,7 +359,7 @@ def run(broker: Broker, config: settings.Config, *, today: date,
                                else _missing_bars(last_trade, event.time))
                     if missing:
                         incomplete |= missing
-                        logger.warning("大台成交從 %s 到 %s 之間斷了，%s 那根缺了成交",
+                        logger.warning("指標商品的成交從 %s 到 %s 之間斷了，%s 那根缺了成交",
                                        f"{last_trade:%H:%M:%S}", f"{event.time:%H:%M:%S}",
                                        "、".join(f"{m:%H:%M}" for m in sorted(missing)))
                     last_trade = event.time if last_trade is None else max(last_trade,
@@ -368,8 +370,8 @@ def run(broker: Broker, config: settings.Config, *, today: date,
                 # 剛設下的突破進場也要看它（回測裡它就是下一根的開盤價）。
                 if _live(event.time):
                     watch.on_trade(event.time)
-                    trading.on_tx_trade(event)
-            elif isinstance(event, TxTradeCounts):
+                    trading.on_indicator_trade(event)
+            elif isinstance(event, IndicatorTradeCounts):
                 raw.counts(event)
                 watch.on_counts(event)
                 state = indicators.add_counts(state, event)
@@ -401,11 +403,11 @@ class _Restored:
     不恢復（規格第 48 條）。
     """
 
-    def __init__(self, events: list[TxTrade | TxTradeCounts]):
+    def __init__(self, events: list[IndicatorTrade | IndicatorTradeCounts]):
         state = indicators.BarState()
         bars: list[indicators.ClosedBar] = []
         for event in events:
-            if isinstance(event, TxTrade):
+            if isinstance(event, IndicatorTrade):
                 state, closed = indicators.add_trade(state, event)
                 if closed is not None:
                     bars.append(closed)
@@ -415,7 +417,7 @@ class _Restored:
         self.bars = tuple(bars)
         # 當掉時還沒結束的那一根（起始分鐘）。它結束那一刻的筆數沒有記到，筆差是不知道。
         self.unfinished = state.forming.start if state.forming is not None else None
-        trades = [e.time for e in events if isinstance(e, TxTrade)]
+        trades = [e.time for e in events if isinstance(e, IndicatorTrade)]
         in_session = [t for t in trades if indicators.in_day_session(t)]
         # 原始行情檔要收到今天日盤的成交才會建（`RawMarketWriter.confirm`）
         self.confirmed = bool(in_session)
@@ -433,7 +435,7 @@ class _Restored:
             logger.info("今天稍早跑過：從原始行情檔讀回 %d 個事件、%d 根 1 分 K，最後一筆成交 %s",
                         len(events), len(bars), self._last)
 
-    def covers(self, trade: TxTrade) -> bool:
+    def covers(self, trade: IndicatorTrade) -> bool:
         """這一筆今天的成交，重啟前那一輪是不是就收過了。
 
         群益照成交的順序回補，所以比檔裡最後一筆還早的都收過；和最後一筆同一秒的，檔裡有幾筆
@@ -528,8 +530,8 @@ class _History:
 class _Lookups:
     """開盤前要查好的三樣東西，查不到不中止，每分鐘再查（規格第 4、24、58 條）：
 
-      * **前一交易日的大台 1 分 K**：昨收與 RSI 暖身。沒有它，條件 1～4 都判斷不了。
-      * **大台近月的結算日**（商品清單）：不知道今天是不是結算週，條件 3、4 停用（寧可少做）。
+      * **前一交易日的指標商品 1 分 K**：昨收與 RSI 暖身。沒有它，條件 1～4 都判斷不了。
+      * **指標商品近月的結算日**（商品清單）：不知道今天是不是結算週，條件 3、4 停用（寧可少做）。
       * **下單合約**（自動下單打開、今天還沒有部位時，商品清單裡交易商品的近月）：沒有它不能下單。
 
     查不到時盤中程式照樣訂閱、記原始行情、寫心跳——原始行情每個交易日都要記，而一次 08:40 的
@@ -540,11 +542,12 @@ class _Lookups:
     """
 
     def __init__(self, broker: Broker, trading: "_Trading", today: date, *, product: str,
-                 need_contract: bool):
+                 indicator: str, need_contract: bool):
         self._broker = broker
         self._trading = trading
         self._today = today
         self._product = product
+        self._indicator = indicator
         self._have_history = False
         self._have_settlement_day = False
         self._have_contract = not need_contract
@@ -569,7 +572,7 @@ class _Lookups:
                          "下單合約 %s）", f"{strategy.EARLY_START:%H:%M}", self._have_history,
                          self._have_settlement_day, self._have_contract)
             self._trading.say(messages.entries_not_fully_judged(
-                at=now, no_history=not self._have_history,
+                at=now, indicator=self._indicator, no_history=not self._have_history,
                 no_settlement_day=not self._have_settlement_day,
                 no_contract_for=None if self._have_contract else self._product,
                 log=paths.shown_log("intraday", self._today)))
@@ -580,7 +583,7 @@ class _Lookups:
 
     def _look_up(self) -> None:
         if not self._have_history:
-            history = _load_history(self._broker, self._today)
+            history = _load_history(self._broker, self._today, self._indicator)
             if history is not None:
                 self._have_history = True
                 self._trading.history = history
@@ -592,7 +595,7 @@ class _Lookups:
             logger.error("查商品清單失敗，一分鐘後再查：%s", exc)
             return
         if not self._have_settlement_day:
-            day = _settlement_day(contracts.get(TX_CODE), self._today)
+            day = _settlement_day(contracts.get(self._indicator), self._today)
             if day is not None:
                 self._have_settlement_day = True
                 self._trading.settlement_day = day
@@ -605,7 +608,7 @@ class _Lookups:
                 self._trading.orders = _Orders(self._broker, self._today, contract, None)
 
 
-def _load_history(broker: Broker, today: date) -> _History | None:
+def _load_history(broker: Broker, today: date, indicator: str) -> _History | None:
     """往前找最近一個有 1 分 K 的交易日。查詢失敗、或都查不到就是 None（`_Lookups` 一分鐘後再查）。"""
     day = today
     for _ in range(_HISTORY_LOOKBACK):
@@ -613,30 +616,32 @@ def _load_history(broker: Broker, today: date) -> _History | None:
         while not calendar_tw.is_trading_day(day):
             day -= timedelta(days=1)
         try:
-            bars = broker.minute_bars(day)
+            bars = broker.minute_bars(day, indicator)
         except BrokerError as exc:
-            logger.error("取 %s 的大台 1 分 K 失敗，還不能判斷進場，一分鐘後再查：%s", day, exc)
+            logger.error("取 %s 的%s 1 分 K 失敗，還不能判斷進場，一分鐘後再查：%s",
+                         day, messages.product_text(indicator), exc)
             return None
         if bars:
             history = _History(day, tuple(indicators.ClosedBar(b, None) for b in bars))
             logger.info("昨收 %g（%s %s 那根的收盤價），暖身 %d 根",
                         history.close, day, f"{bars[-1].start:%H:%M}", len(bars))
             return history
-        logger.info("%s 查不到大台 1 分 K（臨時休市？），再往前一個交易日", day)
-    logger.error("往前 %d 個交易日都查不到大台 1 分 K，沒有昨收，還不能判斷進場，一分鐘後再查",
-                 _HISTORY_LOOKBACK)
+        logger.info("%s 查不到%s 1 分 K（臨時休市？），再往前一個交易日",
+                    day, messages.product_text(indicator))
+    logger.error("往前 %d 個交易日都查不到%s 1 分 K，沒有昨收，還不能判斷進場，一分鐘後再查",
+                 _HISTORY_LOOKBACK, messages.product_text(indicator))
     return None
 
 
 def _settlement_day(contract: ContractInfo | None, today: date) -> date | None:
-    """近月合約的結算日：商品清單裡大台近月的最後交易日（規格第 24 條）。
+    """近月合約的結算日：商品清單裡指標商品近月的最後交易日（規格第 24 條）。
 
-    看大台，因為結算週停用條件 3、4 是為了大台近月的筆差（GLOSSARY「結算週」）。
-    沒有大台近月就是 None：策略判斷因此停用條件 3、4（不知道是不是結算週，寧可少做），
+    看指標商品，因為結算週停用條件 3、4 是為了它近月的筆差（GLOSSARY「結算週」；大台、小台的
+    最後交易日是同一天）。沒有它的近月就是 None：策略判斷因此停用條件 3、4（不知道是不是結算週，寧可少做），
     條件 1、2 照常判斷。
     """
     if contract is None:
-        logger.error("商品清單裡沒有大台近月，不知道今天是不是結算週，條件 3、4 先停用")
+        logger.error("商品清單裡沒有指標商品的近月，不知道今天是不是結算週，條件 3、4 先停用")
         return None
     day = contract.last_trading_day
     if strategy.in_settlement_week(today, day):
@@ -942,15 +947,15 @@ class _Trading:
         ))
         if isinstance(decision, strategy.Breakout):
             self.breakout = decision
-            logger.info("%s 成立，設定突破進場：大台%s碰到 %g 時進 %d 口",
+            logger.info("%s 成立，設定突破進場：指標商品%s碰到 %g 時進 %d 口",
                         decision.condition.value,
                         "向上" if decision.direction == strategy.LONG else "向下",
                         decision.trigger, decision.lots)
         elif decision is not None:
             self._execute(decision, now)
 
-    def on_tx_trade(self, trade: TxTrade) -> None:
-        """一筆即時收到的大台成交：盯等待中的突破進場（ADR-0001：由程式盯價）。"""
+    def on_indicator_trade(self, trade: IndicatorTrade) -> None:
+        """一筆即時收到的指標商品成交：盯等待中的突破進場（ADR-0001：由程式盯價）。"""
         breakout = self.breakout
         if breakout is None:
             return
@@ -963,7 +968,7 @@ class _Trading:
         if not breakout.touched_by(trade.price):
             return
         self.breakout = None
-        logger.info("大台成交 %g 碰到觸發價 %g，突破進場", trade.price, breakout.trigger)
+        logger.info("指標商品成交 %g 碰到觸發價 %g，突破進場", trade.price, breakout.trigger)
         self._execute(strategy.Enter(breakout.direction, breakout.condition, breakout.lots),
                       trade.time, trigger=breakout.trigger)
 
@@ -1225,7 +1230,8 @@ class _QuoteWatch:
     第一則 Discord**：使用者盤中在外面，碰不到這台電腦，同一天再收到幾則也做不了什麼。
     """
 
-    def __init__(self, today: date):
+    def __init__(self, today: date, indicator: str):
+        self._indicator = indicator
         # 從日盤開盤算起；盤中程式在進場截止就收工，偵測也就做到那時
         self._open = datetime.combine(today, calendar_tw.DAY_SESSION_OPEN)
         self._end = datetime.combine(today, ENTRY_CUTOFF)
@@ -1241,7 +1247,7 @@ class _QuoteWatch:
         """即時收到一筆大台成交。"""
         self._trade_at = t
 
-    def on_counts(self, event: TxTradeCounts) -> None:
+    def on_counts(self, event: IndicatorTradeCounts) -> None:
         """收到一次累計成交筆數。"""
         total = event.buy_count + event.sell_count
         if total != self._total:
@@ -1263,10 +1269,12 @@ class _QuoteWatch:
             return None
         self._alerted_at = now
         notify, self._reported = not self._reported, True
-        logger.error("大台報價中斷超過 %d 分鐘：最後的即時成交 %s，最後的累計成交筆數 %s%s",
-                     _OUTAGE_ALERT.seconds // 60, self._trade_at, self._counts_at,
+        logger.error("%s報價中斷超過 %d 分鐘：最後的即時成交 %s，最後的累計成交筆數 %s%s",
+                     messages.product_text(self._indicator), _OUTAGE_ALERT.seconds // 60,
+                     self._trade_at, self._counts_at,
                      "" if notify else "（今天已經通知過，這次不再發 Discord）")
-        return _Outage(messages.quote_outage(at=now, trade_at=self._trade_at,
+        return _Outage(messages.quote_outage(at=now, indicator=self._indicator,
+                                             trade_at=self._trade_at,
                                              counts_at=self._counts_at, outage=_OUTAGE_ALERT),
                        notify)
 

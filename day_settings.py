@@ -8,7 +8,7 @@
   * 反過來，早上模擬、中午打開 → 剛好當掉重啟的話，當天就開始送真單。
   * 每次進場口數、加碼上限在重啟後變了，一天的部位就照兩套規則加碼。
 
-所以第一次成功讀到設定時，把 `order` 區段（自動下單開關、交易商品、每次進場口數、加碼上限）寫成
+所以第一次成功讀到設定時，把 `order` 區段（自動下單開關、交易商品、指標商品、每次進場口數、加碼上限）寫成
 `state/day-settings-YYYYMMDD.json`，同一天重啟時照它，不重讀設定檔的這些值。交易商品仍以部位檔
 為準（盤中程式自己處理）。**Discord 開關不在快照裡**：它不影響部位，使用者想關掉通知，下一次
 啟動（含重啟）就照新的。
@@ -21,6 +21,7 @@
       "trading_day": "2026-11-09",
       "auto_order_enabled": true,
       "product": "TM0000AM",          報價代碼
+      "indicator": "TX00AM",          報價代碼
       "lots_per_entry": 1,
       "max_position": 20
     }
@@ -53,12 +54,13 @@ import raw_market
 import settings
 import sim_position
 import state_files
-from broker import MARKET_ORDER_LOT_CAP, PRODUCT_CODES
+from broker import INDICATOR_CODES, MARKET_ORDER_LOT_CAP, PRODUCT_CODES
 
 logger = logging.getLogger(__name__)
 
 # 快照裡的欄位：`settings.Config` 的 `order` 區段（Discord 開關不在裡面）
-_FIELDS = ("trading_day", "auto_order_enabled", "product", "lots_per_entry", "max_position")
+_FIELDS = ("trading_day", "auto_order_enabled", "product", "indicator", "lots_per_entry",
+           "max_position")
 
 
 class Unreadable(Exception):
@@ -112,13 +114,14 @@ def _ran_earlier_today(day: date) -> bool:
     寫不進去。看好幾樣，因為寫不進快照的那個原因（防毒鎖住、`os.replace` 失敗）多半也讓其他
     JSON 記錄寫不進去：
 
-      * 原始行情檔：直接接著寫、不經置換。收到今天日盤的成交才建——進場一定在那之後。
+      * 原始行情檔（大台或小台的都算）：直接接著寫、不經置換。收到今天日盤的成交才建——進場一定在那之後。
       * 心跳記錄（今天的；讀不懂也算，不知道就當成跑過）、部位檔、模擬部位。
 
     一樣都沒有的話，稍早那一輪（如果有）還沒收到今天的成交，什麼都沒判斷過：當成今天第一次
     啟動不會有兩套規則。
     """
-    if any(os.path.exists(p) for p in (raw_market.path_for(day), position_file.path_for(day),
+    raw = [raw_market.path_for(day, code) for code in INDICATOR_CODES]
+    if any(os.path.exists(p) for p in (*raw, position_file.path_for(day),
                                        sim_position.path_for(day))):
         return True
     try:
@@ -155,6 +158,7 @@ def _to_json(config: settings.Config, day: date) -> dict:
     return {"trading_day": day.isoformat(),
             "auto_order_enabled": config.auto_order_enabled,
             "product": config.product,
+            "indicator": config.indicator,
             "lots_per_entry": config.lots_per_entry,
             "max_position": config.max_position}
 
@@ -163,16 +167,19 @@ def _from_json(data: object) -> settings.Config:
     """逐欄檢查型別：寬容地收下 `"true"`、`"2"` 的話，自動下單與口數就是猜出來的。"""
     if not isinstance(data, dict) or set(data) != set(_FIELDS):
         raise ValueError(f"設定快照應該正好有 {'、'.join(_FIELDS)} 這幾個欄位，目前是 {data!r}")
-    auto, product = data["auto_order_enabled"], data["product"]
+    auto, product, indicator = data["auto_order_enabled"], data["product"], data["indicator"]
     lots, cap = data["lots_per_entry"], data["max_position"]
     if not isinstance(auto, bool):
         raise ValueError(f"auto_order_enabled 應該是 true 或 false，目前是 {auto!r}")
     if product not in PRODUCT_CODES:
         raise ValueError(f"product 應該是 {'、'.join(PRODUCT_CODES)} 其中之一，目前是 {product!r}")
+    if indicator not in INDICATOR_CODES:
+        raise ValueError(
+            f"indicator 應該是 {'、'.join(INDICATOR_CODES)} 其中之一，目前是 {indicator!r}")
     for key, value in (("lots_per_entry", lots), ("max_position", cap)):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{key} 應該是 ≥ 1 的整數，目前是 {value!r}")
     if lots > MARKET_ORDER_LOT_CAP or cap < lots:
         raise ValueError(f"lots_per_entry {lots}、max_position {cap} 不是設定檔寫得出來的值")
-    return settings.Config(auto_order_enabled=auto, product=product, lots_per_entry=lots,
-                           max_position=cap, discord_enabled=True)
+    return settings.Config(auto_order_enabled=auto, product=product, indicator=indicator,
+                           lots_per_entry=lots, max_position=cap, discord_enabled=True)
