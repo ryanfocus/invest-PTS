@@ -206,8 +206,8 @@ PTS 的指標（筆差、1 分 K、紅K／黑K、RSI、突破價、開盤價、�
   所以盤前（08:40 以前）改，當天就生效；盤中改，從下一個交易日起。
 - **策略不變**：門檻（筆差 ±1000、跳增 100、RSI 70／30）照舊，只換算指標的商品。
 - **和交易商品分開**：`order.product` 照舊決定下單的是哪一個，例如看小台、下微台。
-- 原始行情記在 `marketdata\MTX-YYYYMMDD.csv`，和大台的分開。筆差統計工具要加 `--indicator MTX`：
-  `.\.venv\Scripts\python.exe tools\bichai_report.py --indicator MTX`。
+- 原始行情記在 `marketdata\MTX-YYYYMMDD.csv`，和大台的分開。筆差統計工具每個有記錄的商品各印一段；
+  只看小台加 `--indicator MTX`：`.\.venv\Scripts\python.exe tools\bichai_report.py --indicator MTX`。
 
 ⚠️ **第一次看小台之前先用模擬模式跑一天**：群益對小台的累計成交筆數、`MTX00` 的 1 分 K 還沒有實機
 看過（ticket 14）。收盤後看那天的 `logs\intraday-YYYYMMDD.log`：「MTX00 1 分 K：… 根」有沒有出現、

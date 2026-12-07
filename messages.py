@@ -18,16 +18,16 @@ import position_file
 import strategy
 
 _PRODUCT_TEXT = {TX_CODE: "大台", MTX_CODE: "小台", TMF_CODE: "微台"}
-
-
-def product_text(code: str) -> str:
-    """報價代碼的中文名（大台、小台、微台）：訊息與 log 講商品時用。"""
-    return _PRODUCT_TEXT[code]
 _DIRECTION_TEXT = {strategy.LONG: "做多", strategy.SHORT: "做空"}
 _SIDE_TEXT = {strategy.LONG: "買進", strategy.SHORT: "賣出"}
 # 平倉的委託：多單賣出、空單買進
 _CLOSE_SIDE_TEXT = {strategy.LONG: "賣出", strategy.SHORT: "買進"}
 _HOLDING_TEXT = {strategy.LONG: "多單", strategy.SHORT: "空單"}
+
+
+def product_text(code: str) -> str:
+    """報價代碼的中文名（大台、小台、微台）：別的模組的 log、工具講商品時用。"""
+    return _PRODUCT_TEXT[code]
 
 
 def entry(*, at: datetime, product: str, direction: str, condition: strategy.Condition,
@@ -36,7 +36,7 @@ def entry(*, at: datetime, product: str, direction: str, condition: strategy.Con
     """一次進場成交（規格第 37 條）：方向、觸發條件、這次口數與成交價、累計口數與均價。
 
     每一則都帶累計：看最新的一則就知道目前的部位。模擬模式在最前面標「模擬」（規格第 42 條），
-    使用者不會把它當成真的成交。突破進場另外寫出觸發價（`trigger`）：觸發價是大台的價格，
+    使用者不會把它當成真的成交。突破進場另外寫出觸發價（`trigger`）：觸發價是指標商品的價格，
     成交價是交易商品的，兩個數字擺在一起，使用者才對得出是碰到哪個價位才進場。
     """
     head = "【模擬】" if simulated else ""

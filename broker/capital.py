@@ -541,13 +541,13 @@ class CapitalBroker:
         """指定交易日、指標商品 `indicator`（報價代碼）的日盤 1 分 K（細節與出處見
         docs/capital-api.md 第 3 節）。
 
-        `SKQuoteLib_RequestKLineAMByDate(TX00, 0 分線, 1 新版格式, 1 AM 盤, 日期, 日期, 1 分)`，
+        `SKQuoteLib_RequestKLineAMByDate(TX00 或 MTX00, 0 分線, 1 新版格式, 1 AM 盤, 日期, 日期, 1 分)`，
         從 `OnNotifyKLineData` 一列一列收，收到結束通知才算齊。盤別由 `sTradeSession`
         選，所以代碼不帶 AM（帶 AM 的寫法只有逐筆與報價的文件提到）。
 
         ⚠️ 三件事文件沒寫、要實機核對（ticket 04 的 Comments）：新版格式的真實字串、
            K 棒時間標的是起點還是終點（`parse_minute_bars` 從資料本身分辨）、
-           `TX00` 加 AM 盤是不是真的只給日盤。
+           `TX00` 加 AM 盤是不是真的只給日盤（`MTX00` 還沒實機查過，ticket 14）。
 
         沒有資料（臨時休市）是空的 list；查不了、沒收齊、看不懂是 `QuoteUnavailable`——
         元件自己拋的例外也是，不讓它漏出去中止整個盤中程式。

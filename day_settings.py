@@ -34,7 +34,7 @@
 啟動時寫不進去）：今天第一次啟動時的自動下單開關不知道了。**不能照這一次的設定檔**——那正好是
 快照要擋的事：模擬的早上、中午把開關打開，剛好重啟就開始送真單。改成保守的決定：只有部位檔裡
 已經有今天的真實成交（部位檔只有真實下單會寫）才照常自動下單，否則今天其餘時間只模擬。
-每次進場口數、加碼上限照這一次的設定檔（查不回來；部位檔在的話交易商品照部位檔）。快照照這個
+每次進場口數、加碼上限照這一次的設定檔（查不回來；部位檔在的話交易商品照部位檔）；指標商品照今天的原始行情檔是哪一個商品的（`_indicator_used`）。快照照這個
 決定重寫，之後再重啟不會又翻過去。這個決定和設定檔現在的開關不一樣時，呼叫端講一次
 （`Today.lost`）：今天不照使用者寫的跑，一定要讓他知道。一樣的話只記 log——今天照設定檔跑，
 沒有和使用者以為的不同，不必打擾（規格第 39 條）。
@@ -54,13 +54,15 @@ import raw_market
 import settings
 import sim_position
 import state_files
-from broker import INDICATOR_CODES, MARKET_ORDER_LOT_CAP, PRODUCT_CODES
+from broker import INDICATOR_CODES, MARKET_ORDER_LOT_CAP, PRODUCT_CODES, TX_CODE
 
 logger = logging.getLogger(__name__)
 
 # 快照裡的欄位：`settings.Config` 的 `order` 區段（Discord 開關不在裡面）
 _FIELDS = ("trading_day", "auto_order_enabled", "product", "indicator", "lots_per_entry",
            "max_position")
+# 指標商品這一欄加進來之前（2026-12-07）的快照：那時只會看大台。換版那天讀到它不算讀不懂
+_FIELDS_BEFORE_INDICATOR = tuple(f for f in _FIELDS if f != "indicator")
 
 
 class Unreadable(Exception):
@@ -104,9 +106,20 @@ def for_today(config: settings.Config, day: date) -> Today:
     live = os.path.exists(position_file.path_for(day))
     logger.error("%s。今天其餘時間%s", lost, "照常自動下單（部位檔裡有今天的真實成交）" if live
                  else "只模擬（部位檔裡沒有今天的真實成交）")
-    safe = replace(config, auto_order_enabled=live)
+    safe = replace(config, auto_order_enabled=live, indicator=_indicator_used(day, config))
     _write(safe, day)
     return Today(safe, lost if live != config.auto_order_enabled else None)
+
+
+def _indicator_used(day: date, config: settings.Config) -> str:
+    """快照不見了時，今天第一次啟動看的是哪一個指標商品：今天的原始行情檔是哪一個（`TX-`／`MTX-`）。
+    照這一次的設定檔的話，使用者盤中剛改過指標商品，今天就是半天大台、半天小台，重啟前的筆差也
+    讀不回來。還沒有原始行情檔（或兩個都有，不該發生）就照設定檔：今天還沒收到任何成交。"""
+    used = [code for code in INDICATOR_CODES if os.path.exists(raw_market.path_for(day, code))]
+    if len(used) == 1 and used[0] != config.indicator:
+        logger.warning("設定檔的指標商品是 %s，但今天的原始行情是 %s 的，今天照 %s",
+                       config.indicator, used[0], used[0])
+    return used[0] if len(used) == 1 else config.indicator
 
 
 def _ran_earlier_today(day: date) -> bool:
@@ -165,6 +178,8 @@ def _to_json(config: settings.Config, day: date) -> dict:
 
 def _from_json(data: object) -> settings.Config:
     """逐欄檢查型別：寬容地收下 `"true"`、`"2"` 的話，自動下單與口數就是猜出來的。"""
+    if isinstance(data, dict) and set(data) == set(_FIELDS_BEFORE_INDICATOR):
+        data = {**data, "indicator": TX_CODE}
     if not isinstance(data, dict) or set(data) != set(_FIELDS):
         raise ValueError(f"設定快照應該正好有 {'、'.join(_FIELDS)} 這幾個欄位，目前是 {data!r}")
     auto, product, indicator = data["auto_order_enabled"], data["product"], data["indicator"]

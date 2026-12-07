@@ -1,5 +1,5 @@
 """盤中程式：每個交易日 08:40 啟動，收指標商品（大台或小台，GLOSSARY「指標商品」）的行情、組 1 分 K、
-存原始行情、判斷進場，13:20 結束。下面講「大台」的地方，看小台的日子就是小台（`config.indicator`）。
+存原始行情、判斷進場，13:20 結束。
 
 用法（在專案根目錄）：
 
@@ -49,7 +49,7 @@
 
   * **心跳記錄**（`_Pulse`、`heartbeat`）：每分鐘寫一次，13:20 收工時寫「收工了」（這一輪在
     13:20 之前活過才寫）。13:25 的出場程式靠它發現盤中程式今天沒跑、或半路停了（規格第 54 條）。
-  * **報價中斷**（`_QuoteWatch`，規格第 53 條）：大台成交或累計筆數任一路連續 3 分鐘沒來，發一則
+  * **報價中斷**（`_QuoteWatch`，規格第 53 條）：指標商品成交或累計筆數任一路連續 3 分鐘沒來，發一則
     告警，**同時取消等待中的突破進場**——只停了筆數時成交照常，不取消的話它照樣被碰到，告警裡
     「報價恢復之前不會進場」就不是真的。新的進場則判斷不出來：斷線前後缺了成交的 K 棒還在一次
     判斷會讀到的最近幾根裡時不判斷（`_missing_bars`），筆數停住過的筆差是不知道
@@ -58,7 +58,7 @@
     啟動時的快照（`day_settings`：改設定最快下一個交易日才生效）；今天已經過去的
     1 分 K 與每根的筆差從原始行情檔讀回，群益回補的成交裡重啟前就處理過的不再處理。
     當機期間記不到的筆差是不知道，不會被拿去算筆差跳增。
-  * **開盤前該查好的資料查不到**（`_Lookups`）：前一交易日的 1 分 K（昨收、RSI 暖身）、大台近月的
+  * **開盤前該查好的資料查不到**（`_Lookups`）：前一交易日的 1 分 K（昨收、RSI 暖身）、指標商品近月的
     結算日、下單合約。不中止、行情照記，每分鐘再查，查到就從那一刻起照常判斷；到 08:50 還缺就
     告警一次，講明今天哪些條件判斷不了。
   * **排程每分鐘叫醒**（ticket 10，`tools/schedule.py`）：這就是失敗時的自動重啟，所以正常結束
@@ -69,7 +69,7 @@
 ## 突破進場的盯價
 
 條件 3、4 在 09:45 之後不立刻進場，策略判斷回答的是「設定突破進場」（`strategy.Breakout`）。
-盯價的是這裡（ADR-0001）：等待中的那一筆留在記憶體裡，每一筆**即時收到的**大台成交都問
+盯價的是這裡（ADR-0001）：等待中的那一筆留在記憶體裡，每一筆**即時收到的**指標商品成交都問
 它碰到觸發價了沒，碰到就對交易商品進場。同一筆成交如果剛好讓一根 K 棒結束，先判斷、再
 盯價——剛設下的突破進場也要看這一筆。13:20 收工時，等待中的那一筆一併取消（規格第 26 條），
 報價中斷告警時也是（`_QuoteWatch`）；它不寫進任何檔案，重啟後也不恢復（規格第 48 條）。
@@ -139,7 +139,7 @@ ENTRY_CUTOFF = strategy.ENTRY_CUTOFF
 # 重啟得比這還快時，重啟前判斷過的那一根靠原始行情檔認出來（`_Restored.covers`）。
 _MAX_LAG = timedelta(seconds=30)
 
-# 連續這麼久沒有即時的大台報價，就發 Discord（規格第 53 條）。
+# 連續這麼久沒有即時的指標商品報價，就發 Discord（規格第 53 條）。
 _OUTAGE_ALERT = timedelta(minutes=3)
 
 # 一筆成交之後，累計成交筆數最晚多久會反映它。群益沒有成交時也每 5 秒左右推一次累計筆數
@@ -150,7 +150,7 @@ _COUNTS_LAG = timedelta(seconds=30)
 # 這個間隔要遠短於那個；不每秒重試，是為了不讓 log 每秒多一行錯誤。
 _SEEN_RETRY = timedelta(seconds=10)
 
-# 大台日盤每秒都有好幾筆成交。相鄰兩筆隔得比這還久，中間就是報價斷了，不是沒有人交易：
+# 大台、小台的日盤每秒都有好幾筆成交（小台還沒實機看過，ticket 14）。相鄰兩筆隔得比這還久，中間就是報價斷了，不是沒有人交易：
 # 斷掉的那一段碰到的 K 棒缺了成交（開高低收都可能不對），見 `_missing_bars`。
 _TRADE_GAP = timedelta(seconds=30)
 
@@ -269,9 +269,9 @@ def run(broker: Broker, config: settings.Config, *, today: date,
     confirmed = restored.confirmed  # 收到今天日盤的成交了（重啟前那一輪收到的也算）
     if confirmed:
         raw.confirm()
-    other_day: date | None = None   # 收過哪一個別的交易日的大台成交
+    other_day: date | None = None   # 收過哪一個別的交易日的指標商品成交
     local_now: datetime | None = None   # 最新的本機時鐘（見模組說明「時間」）
-    last_trade = restored.last_trade    # 上一筆今天日盤的大台成交（交易所時間）
+    last_trade = restored.last_trade    # 上一筆今天日盤的指標商品成交（交易所時間）
     # 報價斷過、缺了成交的 K 棒（起始分鐘），重啟前那一輪遇到的也算
     incomplete: set[datetime] = set(restored.incomplete)
 
@@ -485,7 +485,7 @@ def _stop_for_unreadable_position_file(config: settings.Config, notify: Callable
 
 
 def _missing_bars(previous: datetime, t: datetime) -> set[datetime]:
-    """相鄰兩筆今天日盤的大台成交 `previous` → `t`：中間斷了的話，缺了成交的 K 棒（起始分鐘）。
+    """相鄰兩筆今天日盤的指標商品成交 `previous` → `t`：中間斷了的話，缺了成交的 K 棒（起始分鐘）。
 
     斷掉的那一段碰到的每一分鐘都缺了成交。整分鐘都在斷線裡的根本沒有 K 棒；有 K 棒的是兩頭：
     斷之前那一根少了後段（收盤價、高低點），接回來那一根少了前段——它的開盤價其實是斷線後
@@ -500,7 +500,7 @@ def _missing_bars(previous: datetime, t: datetime) -> set[datetime]:
 
 
 def _log_bar(closed: indicators.ClosedBar, rsi: float | None) -> None:
-    """每一根都寫進 log：實機時要拿它（含 RSI）和看盤軟體的大台 1 分 K 逐根核對。"""
+    """每一根都寫進 log：實機時要拿它（含 RSI）和看盤軟體的指標商品 1 分 K 逐根核對。"""
     bar = closed.bar
     bichai = "未知（還沒收到累計成交筆數）" if closed.bichai is None else closed.bichai
     logger.info("1 分 K %s 開 %g 高 %g 低 %g 收 %g 筆差 %s RSI %s",
@@ -513,7 +513,7 @@ def _log_bar(closed: indicators.ClosedBar, rsi: float | None) -> None:
 
 @dataclass(frozen=True)
 class _History:
-    """前一個交易日的大台日盤 1 分 K。RSI 的暖身用它，昨收是它最後一根的收盤價。
+    """前一個交易日的指標商品日盤 1 分 K。RSI 的暖身用它，昨收是它最後一根的收盤價。
 
     ⚠️ 昨收**不是**結算價，也不是群益商品資料裡的參考價（`nRef`）：兩者可能差到幾十點，
        開高／開低就會判斷錯（規格第 5 條）。
@@ -947,8 +947,8 @@ class _Trading:
         ))
         if isinstance(decision, strategy.Breakout):
             self.breakout = decision
-            logger.info("%s 成立，設定突破進場：指標商品%s碰到 %g 時進 %d 口",
-                        decision.condition.value,
+            logger.info("%s 成立，設定突破進場：%s%s碰到 %g 時進 %d 口",
+                        decision.condition.value, messages.product_text(self._config.indicator),
                         "向上" if decision.direction == strategy.LONG else "向下",
                         decision.trigger, decision.lots)
         elif decision is not None:
@@ -968,7 +968,8 @@ class _Trading:
         if not breakout.touched_by(trade.price):
             return
         self.breakout = None
-        logger.info("指標商品成交 %g 碰到觸發價 %g，突破進場", trade.price, breakout.trigger)
+        logger.info("%s成交 %g 碰到觸發價 %g，突破進場",
+                    messages.product_text(self._config.indicator), trade.price, breakout.trigger)
         self._execute(strategy.Enter(breakout.direction, breakout.condition, breakout.lots),
                       trade.time, trigger=breakout.trigger)
 
@@ -1193,10 +1194,10 @@ class _Trading:
 
 
 class _QuoteWatch:
-    """報價中斷偵測：日盤開盤到進場截止之間，連續 3 分鐘沒有即時的大台報價就發一則告警
+    """報價中斷偵測：日盤開盤到進場截止之間，連續 3 分鐘沒有即時的指標商品報價就發一則告警
     （規格第 53 條）。
 
-    看兩路：大台的即時成交（K 棒與盯價用）與累計成交筆數（筆差用）。少了任何一路，判斷就缺
+    看兩路：指標商品的即時成交（K 棒與盯價用）與累計成交筆數（筆差用）。少了任何一路，判斷就缺
     一條腿，所以從**比較早斷的那一路**算起。群益 broker 斷線時時鐘事件照樣每秒來（它是訊息
     幫浦自己產生的），所以中斷看得出來；整個程式卡住的話連時鐘都沒有，那是心跳記錄的事。
 
@@ -1205,7 +1206,7 @@ class _QuoteWatch:
       * **新的進場判斷不出來**，不靠這裡：成交斷了，K 棒不會即時結束，斷線碰到的 K 棒也不判斷
         （`_missing_bars`）；只有筆數停了，之後每一根的筆差都是不知道，條件 1～4 都要筆差。
       * **等待中的突破進場在告警的那一刻取消**（`run()` 呼叫 `_Trading.cancel_breakout`）。
-        只停了筆數時大台成交照常，它照樣會被碰到——告警裡說了「報價恢復之前不會進場」，
+        只停了筆數時指標商品成交照常，它照樣會被碰到——告警裡說了「報價恢復之前不會進場」，
         就要做到。取消之後不恢復：觸發價是中斷之前的 5 根算的，恢復時價格可能早就遠遠超過，
         那時才進場就是追高；和重啟一樣（規格第 48 條、ADR-0001「報價中斷時那一筆就不會進場」）。
         告警之前（筆數停了不到 3 分鐘）它照樣會進場：設定之後只看價格（規格第 21 條），
@@ -1221,7 +1222,7 @@ class _QuoteWatch:
 
     **沒有成交不等於報價中斷。** 漲跌停鎖住、極冷清的時候，幾分鐘才一筆成交是真的（2026-11-24
     大台 09:03 起鎖在漲停一整天，只看「3 分鐘沒有收到成交」的話那天發了 21 則假告警）。分辨靠
-    累計成交筆數：群益沒有成交時照樣每 5 秒左右推一次，只是數字不變。所以大台成交這一路只有在
+    累計成交筆數：群益沒有成交時照樣每 5 秒左右推一次，只是數字不變。所以指標商品成交這一路只有在
     「最後收到的那筆成交之後，累計筆數還在增加」（`_COUNTS_LAG` 以後）時才算斷了——交易所有成交、
     程式卻沒收到。累計筆數這一路本身停了，照舊算中斷（整個報價斷了也是從這一路看出來）。
     今天還沒收到任何成交時照舊算中斷：開盤時就斷線與臨時休市分不出來，照樣告警（規格第 40、53 條）。
@@ -1236,7 +1237,7 @@ class _QuoteWatch:
         self._open = datetime.combine(today, calendar_tw.DAY_SESSION_OPEN)
         self._end = datetime.combine(today, ENTRY_CUTOFF)
         self._started: datetime | None = None
-        self._trade_at: datetime | None = None      # 最後一筆即時收到的大台成交
+        self._trade_at: datetime | None = None      # 最後一筆即時收到的指標商品成交
         self._counts_at: datetime | None = None     # 最後一次累計成交筆數
         self._total: int | None = None              # 最後一次的累計成交筆數（買進＋賣出）
         self._total_changed_at: datetime | None = None
@@ -1244,7 +1245,7 @@ class _QuoteWatch:
         self._reported = False
 
     def on_trade(self, t: datetime) -> None:
-        """即時收到一筆大台成交。"""
+        """即時收到一筆指標商品成交。"""
         self._trade_at = t
 
     def on_counts(self, event: IndicatorTradeCounts) -> None:

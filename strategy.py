@@ -1,6 +1,6 @@
 """策略判斷（純函式，整個策略的核心）。
 
-給一個 `Situation`（到目前為止的大台 1 分 K、昨收、今日開盤價、現在時刻、目前部位…），
+給一個 `Situation`（到目前為止的指標商品 1 分 K、昨收、今日開盤價、現在時刻、目前部位…），
 回答這一分鐘要不要進場。沒有 I/O、不讀時鐘、不碰 broker：同樣的輸入永遠得到同樣的答案，
 所以每一項條件的邊界都能用表格測（tests/test_strategy.py）。
 
@@ -20,7 +20,7 @@
   * `Enter`：立刻市價進場。條件 1、2（08:50–09:45），以及條件 3、4 在 09:45（含）以前。
   * `Breakout`：設定突破進場。條件 3、4 在 09:45 之後到 13:20，觸發價是最近 5 根的最高點
     （空方為最低點）。盯價的是盤中流程（ADR-0001）：它把等待中的那一筆留著，下一次判斷時
-    放回 `Situation.breakout`，每一筆大台成交問 `Breakout.touched_by`。
+    放回 `Situation.breakout`，每一筆指標商品成交問 `Breakout.touched_by`。
   * None：不動作。
 
 突破進場同一時間最多一筆在等待；它佔的口數算進加碼上限（規格第 21、25 條）。
@@ -82,13 +82,13 @@ class Position:
 class Situation:
     """策略判斷的全部輸入。
 
-    `bars` 是暖身（前一個交易日的日盤）接上今天、依時間排序的大台 1 分 K；暖身的筆差是
+    `bars` 是暖身（前一個交易日的日盤）接上今天、依時間排序的指標商品 1 分 K；暖身的筆差是
     None（群益沒有筆差的歷史）。`now` 是判斷的這一刻：讓那一根結束的事件時間。
     """
 
     bars: Sequence[indicators.ClosedBar]
     today_open: float | None            # 今天 08:45 那根的開盤價；沒有那根就是不知道
-    yesterday_close: float              # 前一交易日大台日盤最後一根的收盤價
+    yesterday_close: float              # 前一交易日指標商品日盤最後一根的收盤價
     now: datetime
     position: Position | None
     product_price: float | None         # 交易商品的現價（最新一筆成交）
@@ -110,9 +110,9 @@ class Enter:
 
 @dataclass(frozen=True)
 class Breakout:
-    """突破進場：大台價格碰到 `trigger` 時，市價進 `lots` 口（ADR-0001：由程式盯價，
+    """突破進場：指標商品價格碰到 `trigger` 時，市價進 `lots` 口（ADR-0001：由程式盯價，
     不在券商端掛單）。`decide` 回傳它代表「設定突破進場」；流程把它留著當作等待中的那一筆，
-    每一筆大台成交都問 `touched_by`。
+    每一筆指標商品成交都問 `touched_by`。
 
     `lots` 在設定的那一刻就從加碼上限裡扣掉了（規格第 25 條），所以成交時照它進，不再重算。
     """
@@ -123,7 +123,7 @@ class Breakout:
     lots: int
 
     def touched_by(self, price: float) -> bool:
-        """大台價格碰到觸發價了沒：碰到就算，不必超過。"""
+        """指標商品價格碰到觸發價了沒：碰到就算，不必超過。"""
         return price >= self.trigger if self.direction == LONG else price <= self.trigger
 
 

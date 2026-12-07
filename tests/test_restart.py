@@ -324,6 +324,39 @@ def test_a_settings_snapshot_that_cannot_be_read_never_turns_a_simulation_day_li
     assert [m.splitlines()[0] for m in sent] == ["【模擬】PTS 做多：買進微台 1 口 @ 45200"]
 
 
+def test_a_lost_settings_snapshot_keeps_the_indicator_the_day_started_with():
+    """早上看大台，08:51:40 當掉；當天的設定記錄被改壞，使用者又剛好把指標改成小台。今天第一次
+    啟動時看哪一個商品，從今天的原始行情檔看得出來（大台記在 TX-，小台記在 MTX-）：照樣看大台，
+    重啟前的筆差也從大台的檔讀回。照這一次的設定檔的話，今天就是半天大台、半天小台。"""
+    run_day(until(_STRONG, at("08:51:40")))
+    _corrupt_settings_snapshot()
+
+    second, _, _ = run_day(restarted_at(_STRONG, at("08:52:50")),
+                           config=make_config(indicator=MTX_CODE))
+
+    assert second.indicators == [TX_CODE]
+    assert {indicator for _, indicator in second.bars_asked} == {TX_CODE}
+
+
+def test_a_snapshot_written_before_the_indicator_setting_existed_means_the_big_contract():
+    """換版那天，今天的設定記錄是舊版程式寫的，還沒有指標商品這一欄。舊版只會看大台，所以那就是大台：
+    不是讀不懂，不必退回只模擬、也不必講。"""
+    run_day(until(_STRONG, at("08:51:40")), config=make_config(auto_order_enabled=True))
+    path = day_settings.path_for(DAY)
+    with open(path, encoding="utf-8") as fh:
+        old = json.load(fh)
+    del old["indicator"]
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(old, fh)
+
+    second, sent, _ = run_day(restarted_at(_STRONG, at("08:52:50")),
+                              config=make_config(auto_order_enabled=True, indicator=MTX_CODE))
+
+    assert second.indicators == [TX_CODE]
+    assert len(second.orders) == 2
+    assert not any("設定記錄讀不到" in m for m in sent)
+
+
 def test_a_settings_snapshot_that_was_never_written_does_not_let_a_restart_turn_live(
         monkeypatch):
     """第一次啟動時當天的設定記錄寫不進去（防毒鎖住）。之後重啟看到的是「沒有記錄」，可是今天

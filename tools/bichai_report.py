@@ -4,10 +4,10 @@ r"""筆差週報：從原始行情記錄算出 ticket 03 要回答的筆差事�
 
     .\.venv\Scripts\python.exe tools\bichai_report.py                     # marketdata\ 裡的每一天
     .\.venv\Scripts\python.exe tools\bichai_report.py 20261117 20261118   # 只看這幾天
-    .\.venv\Scripts\python.exe tools\bichai_report.py --indicator MTX     # 看小台那幾天的記錄
+    .\.venv\Scripts\python.exe tools\bichai_report.py --indicator MTX     # 指定看小台的記錄
 
-大台與小台的記錄分開（`TX-*.csv`、`MTX-*.csv`，指標商品看設定檔的 `order.indicator`）。兩者的
-筆數規模不同，一次只看一個商品，合計也只合同一個商品。
+大台與小台的記錄分開（`TX-*.csv`、`MTX-*.csv`）。兩者的筆數規模不同，每個商品各印一段、各自合計，
+不混在一起算。不給 `--indicator` 就每個有記錄的商品都印。
 
 每一天印一段，兩天以上最後再印一段合計。ticket 03 要回答的事：
 
@@ -42,15 +42,16 @@ from typing import Sequence, TextIO
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import indicators  # noqa: E402
+import messages  # noqa: E402
 import paths  # noqa: E402
 import raw_market  # noqa: E402
 import strategy  # noqa: E402
-from broker import INDICATOR_NAMES, IndicatorTrade, IndicatorTradeCounts  # noqa: E402
+from broker import (INDICATOR_CODES, INDICATOR_NAMES, TX_CODE, IndicatorTrade,  # noqa: E402
+                    IndicatorTradeCounts)
 from calendar_tw import DAY_SESSION_OPEN  # noqa: E402
 
 _WINDOW = timedelta(minutes=10)          # 「大漲的時段」看多長
 _MINUTE = timedelta(minutes=1)
-_NAMES = {"TX": "大台", "MTX": "小台"}
 _WEEKDAYS = "一二三四五六日"
 
 
@@ -285,16 +286,27 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None) -> int:
     parser = argparse.ArgumentParser(description="從原始行情記錄算出 ticket 03 的筆差統計（不登入）")
     parser.add_argument("days", nargs="*", type=_day,
                         help="交易日，例如 20261117；不給就是 marketdata 裡的每一天")
-    parser.add_argument("--indicator", choices=list(INDICATOR_NAMES), default="TX",
-                        help="看哪一個指標商品的記錄（預設 TX 大台）")
+    parser.add_argument("--indicator", choices=list(INDICATOR_NAMES),
+                        help="只看這個指標商品的記錄（TX 大台、MTX 小台）；不給就每個有記錄的都看")
     args = parser.parse_args(argv)
-    indicator = INDICATOR_NAMES[args.indicator]
-    days = args.days or recorded_days(indicator)
+    if args.indicator:
+        codes = [INDICATOR_NAMES[args.indicator]]
+    else:
+        codes = [code for code in INDICATOR_CODES if recorded_days(code)] or [TX_CODE]
+    reported = False
+    for indicator in codes:
+        reported |= _report(indicator, args.days, out)
+    return 0 if reported else 1
+
+
+def _report(indicator: str, days: list[date], out: TextIO) -> bool:
+    """一個指標商品的那幾天（沒指定就是它記錄過的每一天）與合計。有印出任何一天就是 True。"""
+    name = messages.product_text(indicator)
+    days = days or recorded_days(indicator)
     if not days:
-        print(f"{paths.market_data_dir()} 裡還沒有任何{_NAMES[args.indicator]}的原始行情記錄",
-              file=out)
-        return 1
-    print(f"指標商品：{_NAMES[args.indicator]}（{args.indicator}-YYYYMMDD.csv）\n", file=out)
+        print(f"{paths.market_data_dir()} 裡還沒有任何{name}的原始行情記錄", file=out)
+        return False
+    print(f"指標商品：{name}（{raw_market.PREFIXES[indicator]}-YYYYMMDD.csv）\n", file=out)
     summaries = []
     for day in days:
         events = raw_market.read(day, indicator)
@@ -305,8 +317,8 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None) -> int:
         summaries.append(summary)
         print("\n".join(render(summary)) + "\n", file=out)
     if len(summaries) > 1:
-        print("\n".join(render_total(summaries)), file=out)
-    return 0 if summaries else 1
+        print("\n".join(render_total(summaries)) + "\n", file=out)
+    return bool(summaries)
 
 
 if __name__ == "__main__":

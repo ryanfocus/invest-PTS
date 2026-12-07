@@ -139,19 +139,21 @@ def test_without_arguments_every_recorded_day_is_reported_with_a_total():
 
 def test_the_small_contracts_records_are_reported_on_their_own():
     """看小台的日子記在 `MTX-*.csv`。小台與大台的筆數規模不同，合在一起算 ±1000 的分鐘數沒有意義：
-    預設只看大台，`--indicator MTX` 只看小台，合計也只合同一個商品。"""
+    每個商品各印一段、各自合計；`--indicator MTX` 只看小台。"""
+    second, third = DAY + timedelta(days=1), DAY + timedelta(days=2)
     _record(DAY, _bichai_day([0, 1500, 1700]))
-    _record(DAY + timedelta(days=1), _bichai_day([0, -1500, -1400]), indicator=MTX_CODE)
+    _record(second, _bichai_day([0, -1500, -1400]), indicator=MTX_CODE)
+    _record(third, _bichai_day([0, -1500, -1400]), indicator=MTX_CODE)
 
     out = io.StringIO()
     assert bichai_report.main([], out=out) == 0
-    assert "2026-11-17（二）" in out.getvalue() and "2026-11-18" not in out.getvalue()
+    big, small = out.getvalue().split("指標商品：小台")
+    assert big.startswith("指標商品：大台") and "2026-11-17（二）" in big and "合計 2 天" not in big
+    assert "2026-11-18（三）" in small and "2026-11-17" not in small and "合計 2 天" in small
 
     out = io.StringIO()
     assert bichai_report.main(["--indicator", "MTX"], out=out) == 0
-    text = out.getvalue()
-    assert "2026-11-18（三）" in text and "2026-11-17" not in text
-    assert "小台" in text.splitlines()[0]
+    assert "大台" not in out.getvalue() and "2026-11-18（三）" in out.getvalue()
 
 
 def test_a_day_without_a_record_is_said_so():
