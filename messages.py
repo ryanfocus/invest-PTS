@@ -292,19 +292,26 @@ def quote_outage(*, at: datetime, indicator: str, trade_at: datetime | None,
 
 
 def entries_not_fully_judged(*, at: datetime, indicator: str, no_history: bool,
-                             no_settlement_day: bool, no_contract_for: str | None,
-                             log: str) -> str:
+                             no_close: bool, no_settlement_day: bool,
+                             no_contract_for: str | None, log: str) -> str:
     """到 08:50（條件 1、2 開始判斷）還有開盤前該查好的東西查不到（`intraday._Lookups`）。
 
     講清楚今天**哪些條件判斷不了**：不講的話，使用者分不出「今天沒有訊號」和「今天程式是瞎的」。
     通常什麼都不必做（多半是群益主機一時查不到，盤中程式每分鐘再查），所以標題沒有【要你處理】，
     再指出想查原因時去哪裡看（`log`）。`indicator` 是指標商品（1 分 K、結算日查的是它），
-    `no_contract_for` 是查不到近月合約的交易商品（自動下單打開時）。
+    `no_history` 是群益查不到前一交易日的 1 分 K，`no_close` 是 1 分 K 有了、期交所還查不到那天的
+    收盤價（ticket 13），`no_contract_for` 是查不到近月合約的交易商品（自動下單打開時）。
     """
     name = _PRODUCT_TEXT[indicator]
     missing = []
     if no_history:
         missing.append(f"查不到前一個交易日的{name} 1 分 K（昨收、RSI 暖身）：條件 1～4 都判斷不了。")
+    if no_close:
+        missing.append(f"查不到期交所公布的前一個交易日{name}收盤價（昨收）：不知道開高還是開低，"
+                       "條件 1～4 都判斷不了。")
+    where = "、".join(w for w, missing_here in (
+        ("群益主機", no_history or no_settlement_day or no_contract_for is not None),
+        ("期交所網站", no_close)) if missing_here)
     if no_settlement_day:
         missing.append(f"查不到商品清單裡{name}近月的結算日：不知道今天是不是結算週，條件 3、4 停用。")
     if no_contract_for is not None:
@@ -315,7 +322,7 @@ def entries_not_fully_judged(*, at: datetime, indicator: str, no_history: bool,
         + "".join(f"{line}\n" for line in missing)
         + "盤中程式每分鐘再查一次，查到之後就照常判斷，不另外通知。原始行情照常記錄，"
         "已經有的部位照常了結。\n"
-        f"通常不必處理（多半是群益主機一時查不到）；想知道原因請看 {log}。\n"
+        f"通常不必處理（多半是{where}一時查不到）；想知道原因請看 {log}。\n"
         f"{at:%Y/%m/%d %H:%M:%S}"
     )
 

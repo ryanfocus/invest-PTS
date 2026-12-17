@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 from broker import (BUY, MTX_CODE, TMF_CODE, TX_CODE, Clock, ContractInfo, MinuteBar,
                     OrderRequest, ProductTrade, IndicatorTrade, IndicatorTradeCounts)
 from broker.fake import FakeBroker
+from fake_taifex import FakeTaifex, matching
 from recording import RecordingNotifier
 import intraday
 import position_file
@@ -194,17 +195,22 @@ def make_config(**overrides) -> settings.Config:
 
 
 def run_day(events, *, config: settings.Config | None = None, today: date = DAY,
+            taifex: FakeTaifex | None = None,
             **broker_options) -> tuple[FakeBroker, list[str], intraday.SessionOutcome]:
     """盤中程式跑 `today` 一輪：假 broker 照 `events` 回放，通知換成記錄器。
     回傳 (broker, 發出的訊息, 結果)。
 
     假 broker 預設：前一個交易日（`PREVIOUS_DAY`）平淡、收 45000；商品清單是 `contracts()`。
-    其餘的（成交、失敗、登入）照 `broker_options` 交給 `FakeBroker`。"""
+    其餘的（成交、失敗、登入）照 `broker_options` 交給 `FakeBroker`。期交所（昨收）預設和
+    假 broker 的 1 分 K 說同一個收盤價（`fake_taifex.matching`）。"""
     broker_options.setdefault("minute_bars", {PREVIOUS_DAY: calm_history(45000)})
     broker_options.setdefault("contracts", contracts())
     broker = FakeBroker(events=events, **broker_options)
     notifier = RecordingNotifier()
-    outcome = intraday.run(broker, config or make_config(), today=today, notify=notifier)
+    if taifex is None:
+        taifex = matching(broker.bars_given)
+    outcome = intraday.run(broker, config or make_config(), today=today, notify=notifier,
+                           taifex=taifex)
     return broker, notifier.sent, outcome
 
 

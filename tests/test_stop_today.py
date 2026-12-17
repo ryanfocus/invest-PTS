@@ -29,6 +29,7 @@ from day_script import (DAY, PREVIOUS_DAY, at, calm_history, clock, contracts,
 from recording import RecordingNotifier
 import exit_program
 import heartbeat
+from fake_taifex import matching
 import intraday
 import paths
 import raw_market
@@ -270,7 +271,8 @@ def _UserStopsAt(at: datetime, **options) -> _Meanwhile:
 def _intraday(broker: FakeBroker, *, live: bool = True) -> list[str]:
     """盤中程式跑一輪（自動下單預設打開），回傳發出的 Discord。"""
     notifier = RecordingNotifier()
-    intraday.run(broker, make_config(auto_order_enabled=live), today=DAY, notify=notifier)
+    intraday.run(broker, make_config(auto_order_enabled=live), today=DAY, notify=notifier,
+                 taifex=matching(broker.bars_given))
     return notifier.sent
 
 

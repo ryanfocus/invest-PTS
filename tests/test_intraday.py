@@ -11,6 +11,7 @@ from broker.fake import FakeBroker
 from day_script import (DAY, PREVIOUS_DAY, at, calm_history, clock, counts, make_config,
                         product_trade, trade, whole_morning)
 from recording import RecordingNotifier
+from fake_taifex import matching
 import intraday
 
 SATURDAY = date(2026, 11, 7)
@@ -19,7 +20,7 @@ SATURDAY = date(2026, 11, 7)
 def _run(broker: FakeBroker, today: date = DAY) -> intraday.SessionOutcome:
     """這個檔看的是 K 棒與原始行情，不是訊息：Discord 關著。"""
     return intraday.run(broker, make_config(discord_enabled=False), today=today,
-                        notify=RecordingNotifier())
+                        notify=RecordingNotifier(), taifex=matching(broker.bars_given))
 
 
 # --- 一整個上午 ---
@@ -170,7 +171,7 @@ def test_with_the_small_contract_as_indicator_everything_is_asked_for_and_record
         trade(at("08:46:00"), 45020),
     ])
     outcome = intraday.run(broker, make_config(indicator=MTX_CODE, discord_enabled=False),
-                           today=DAY, notify=RecordingNotifier())
+                           today=DAY, notify=RecordingNotifier(), taifex=matching(broker.bars_given))
 
     assert {indicator for _, indicator in broker.bars_asked} == {MTX_CODE}
     assert broker.indicators == [MTX_CODE]

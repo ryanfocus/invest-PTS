@@ -58,9 +58,9 @@
     啟動時的快照（`day_settings`：改設定最快下一個交易日才生效）；今天已經過去的
     1 分 K 與每根的筆差從原始行情檔讀回，群益回補的成交裡重啟前就處理過的不再處理。
     當機期間記不到的筆差是不知道，不會被拿去算筆差跳增。
-  * **開盤前該查好的資料查不到**（`_Lookups`）：前一交易日的 1 分 K（昨收、RSI 暖身）、指標商品近月的
-    結算日、下單合約。不中止、行情照記，每分鐘再查，查到就從那一刻起照常判斷；到 08:50 還缺就
-    告警一次，講明今天哪些條件判斷不了。
+  * **開盤前該查好的資料查不到**（`_Lookups`）：前一交易日的 1 分 K（RSI 暖身）、期交所公布的那一天
+    收盤價（昨收，ticket 13）、指標商品近月的結算日、下單合約。不中止、行情照記，每分鐘再查，
+    查到就從那一刻起照常判斷；到 08:50 還缺就告警一次，講明今天哪些條件判斷不了。
   * **排程每分鐘叫醒**（ticket 10，`tools/schedule.py`）：這就是失敗時的自動重啟，所以正常結束
     之後也會再被叫醒。今天已經走到結局（心跳記錄寫了「收工了」）就什麼都不做
     （`_finished_earlier`）；今天登入失敗過就不再登入（`login_failed_path`）——網路、群益主機的
@@ -122,8 +122,9 @@ import settings
 import sim_position
 import state_files
 import strategy
+import taifex as official
 from broker import (BUY, SELL, Broker, BrokerError, Clock, ContractInfo,
-                    FillUnknown, LoginFailed, OrderFailed, OrderRequest, PastDeadline,
+                    FillUnknown, LoginFailed, MinuteBar, OrderFailed, OrderRequest, PastDeadline,
                     ProductTrade, IndicatorTrade, IndicatorTradeCounts)
 from raw_market import RawMarketWriter
 
@@ -154,7 +155,7 @@ _SEEN_RETRY = timedelta(seconds=10)
 # 斷掉的那一段碰到的 K 棒缺了成交（開高低收都可能不對），見 `_missing_bars`。
 _TRADE_GAP = timedelta(seconds=30)
 
-# 往前找幾個交易日的 1 分 K 當暖身與昨收。日曆認得國定假日，認不得颱風假這類臨時休市
+# 往前找幾個交易日的 1 分 K 當暖身（昨收是那一天期交所公布的收盤價）。日曆認得國定假日，認不得颱風假這類臨時休市
 # （那天查不到 K 棒），所以查不到就再往前一天。
 _HISTORY_LOOKBACK = 5
 
@@ -184,9 +185,10 @@ class SessionOutcome:
 
 
 def run(broker: Broker, config: settings.Config, *, today: date,
-        notify: Callable[[str], bool]) -> SessionOutcome:
+        notify: Callable[[str], bool], taifex: official.Download) -> SessionOutcome:
     """跑一個交易日的上午。`today` 是啟動當天的日期（見模組說明「時間」）。
     `notify` 送出一則 Discord（測試換成記錄器）；Discord 開關在這裡把關，關著就不呼叫它。
+    `taifex` 向期交所查每日行情（昨收，`official`；測試換成假的）。
 
     原始行情會**先暫存、確認報價屬於今天之後才寫檔**：開盤前的累計筆數（08:40 起）
     要留著回答「從什麼時候開始累計」（ticket 03），但臨時休市那天一行都不能寫——
@@ -252,10 +254,10 @@ def run(broker: Broker, config: settings.Config, *, today: date,
     if live and record is not None:
         # 已經有部位時照部位檔的合約下單，和出場程式平的是同一個
         trading.orders = _Orders(broker, today, record.contract, record)
-    # 昨收與 RSI 暖身、結算日、下單合約（近月，結算日當天就是當天到期的那個，規格第 9 條）在開盤
+    # 昨收（期交所）與 RSI 暖身、結算日、下單合約（近月，結算日當天就是當天到期的那個，規格第 9 條）在開盤
     # 前查好；查不到不中止，每分鐘再查（`_Lookups`）
     indicator = config.indicator
-    lookups = _Lookups(broker, trading, today, product=product, indicator=indicator,
+    lookups = _Lookups(broker, taifex, trading, today, product=product, indicator=indicator,
                        need_contract=live and record is None and not unreadable)
     if live and not trading.stopped:
         _prepare_orders(broker)
@@ -513,24 +515,27 @@ def _log_bar(closed: indicators.ClosedBar, rsi: float | None) -> None:
 
 @dataclass(frozen=True)
 class _History:
-    """前一個交易日的指標商品日盤 1 分 K。RSI 的暖身用它，昨收是它最後一根的收盤價。
+    """前一個交易日：群益的指標商品日盤 1 分 K（RSI 的暖身）與期交所公布的收盤價（昨收）。
 
-    ⚠️ 昨收**不是**結算價，也不是群益商品資料裡的參考價（`nRef`）：兩者可能差到幾十點，
-       開高／開低就會判斷錯（規格第 5 條）。
+    ⚠️ 昨收**不是**群益最後一根 1 分 K 的收盤價（常和期交所差幾十點，ticket 13），也不是結算價或
+       群益商品資料裡的參考價（`nRef`）：開高／開低會判斷錯（規格第 5 條）。
     """
 
     day: date
     bars: tuple[indicators.ClosedBar, ...]
+    official: official.Close
 
     @property
     def close(self) -> float:
-        return self.bars[-1].bar.close
+        return self.official.price
 
 
 class _Lookups:
     """開盤前要查好的三樣東西，查不到不中止，每分鐘再查（規格第 4、24、58 條）：
 
-      * **前一交易日的指標商品 1 分 K**：昨收與 RSI 暖身。沒有它，條件 1～4 都判斷不了。
+      * **前一交易日的指標商品 1 分 K**（群益，RSI 暖身）與**那一天期交所公布的收盤價**（昨收）。
+        少了哪一樣，條件 1～4 都判斷不了。昨收不拿群益最後一根湊（ticket 13）；1 分 K 先查，
+        查到了才知道「前一交易日」是哪一天（臨時休市那天查不到 K 棒，再往前一天）。
       * **指標商品近月的結算日**（商品清單）：不知道今天是不是結算週，條件 3、4 停用（寧可少做）。
       * **下單合約**（自動下單打開、今天還沒有部位時，商品清單裡交易商品的近月）：沒有它不能下單。
 
@@ -541,14 +546,17 @@ class _Lookups:
     程式都不會接手。盤中程式當掉重啟、還是查不到的話，重啟後那一輪會再講一次。
     """
 
-    def __init__(self, broker: Broker, trading: "_Trading", today: date, *, product: str,
-                 indicator: str, need_contract: bool):
+    def __init__(self, broker: Broker, taifex: official.Download, trading: "_Trading",
+                 today: date, *, product: str, indicator: str, need_contract: bool):
         self._broker = broker
+        self._taifex = taifex
         self._trading = trading
         self._today = today
         self._product = product
         self._indicator = indicator
         self._have_history = False
+        # 前一交易日的 1 分 K 查到了、期交所的收盤價還沒有：下一分鐘只再問期交所
+        self._bars: tuple[date, list[MinuteBar]] | None = None
         self._have_settlement_day = False
         self._have_contract = not need_contract
         self._next_try: datetime | None = None
@@ -568,11 +576,14 @@ class _Lookups:
             self._look_up()
         if not self._complete and not self._told and now.time() >= strategy.EARLY_START:
             self._told = True
-            logger.error("到 %s 還有資料查不到（有沒有查到：前一交易日 1 分 K %s、結算日 %s、"
-                         "下單合約 %s）", f"{strategy.EARLY_START:%H:%M}", self._have_history,
+            logger.error("到 %s 還有資料查不到（有沒有查到：前一交易日 1 分 K %s、昨收 %s、"
+                         "結算日 %s、下單合約 %s）", f"{strategy.EARLY_START:%H:%M}",
+                         self._bars is not None or self._have_history, self._have_history,
                          self._have_settlement_day, self._have_contract)
             self._trading.say(messages.entries_not_fully_judged(
-                at=now, indicator=self._indicator, no_history=not self._have_history,
+                at=now, indicator=self._indicator,
+                no_history=self._bars is None and not self._have_history,
+                no_close=self._bars is not None,
                 no_settlement_day=not self._have_settlement_day,
                 no_contract_for=None if self._have_contract else self._product,
                 log=paths.shown_log("intraday", self._today)))
@@ -583,10 +594,16 @@ class _Lookups:
 
     def _look_up(self) -> None:
         if not self._have_history:
-            history = _load_history(self._broker, self._today, self._indicator)
-            if history is not None:
-                self._have_history = True
-                self._trading.history = history
+            if self._bars is None:
+                self._bars = _load_history(self._broker, self._today, self._indicator)
+            if self._bars is not None:
+                day, bars = self._bars
+                close = _official_close(self._taifex, self._indicator, day, bars[-1])
+                if close is not None:
+                    self._have_history = True
+                    self._bars = None
+                    self._trading.history = _History(
+                        day, tuple(indicators.ClosedBar(b, None) for b in bars), close)
         if self._have_settlement_day and self._have_contract:
             return
         try:
@@ -608,8 +625,10 @@ class _Lookups:
                 self._trading.orders = _Orders(self._broker, self._today, contract, None)
 
 
-def _load_history(broker: Broker, today: date, indicator: str) -> _History | None:
-    """往前找最近一個有 1 分 K 的交易日。查詢失敗、或都查不到就是 None（`_Lookups` 一分鐘後再查）。"""
+def _load_history(broker: Broker, today: date,
+                  indicator: str) -> tuple[date, list[MinuteBar]] | None:
+    """往前找最近一個有 1 分 K 的交易日，回 (那一天, 那天的 1 分 K)。查詢失敗、或都查不到就是 None
+    （`_Lookups` 一分鐘後再查）。"""
     day = today
     for _ in range(_HISTORY_LOOKBACK):
         day -= timedelta(days=1)
@@ -622,15 +641,32 @@ def _load_history(broker: Broker, today: date, indicator: str) -> _History | Non
                          day, messages.product_text(indicator), exc)
             return None
         if bars:
-            history = _History(day, tuple(indicators.ClosedBar(b, None) for b in bars))
-            logger.info("昨收 %g（%s %s 那根的收盤價），暖身 %d 根",
-                        history.close, day, f"{bars[-1].start:%H:%M}", len(bars))
-            return history
+            logger.info("%s 的%s 1 分 K %d 根（暖身）", day, messages.product_text(indicator),
+                        len(bars))
+            return day, bars
         logger.info("%s 查不到%s 1 分 K（臨時休市？），再往前一個交易日",
                     day, messages.product_text(indicator))
     logger.error("往前 %d 個交易日都查不到%s 1 分 K，沒有昨收，還不能判斷進場，一分鐘後再查",
                  _HISTORY_LOOKBACK, messages.product_text(indicator))
     return None
+
+
+def _official_close(taifex: official.Download, indicator: str, day: date,
+                    last_bar: MinuteBar) -> official.Close | None:
+    """期交所公布的 `day` 收盤價（昨收）。問不到、還沒公布都是 None（`_Lookups` 一分鐘後再問）。
+    `last_bar` 是群益那天最後一根，只拿來寫進 log 對照（ticket 13 的核對）。"""
+    try:
+        close = official.previous_close(indicator, day, taifex)
+    except official.Unavailable as exc:
+        logger.error("查期交所 %s 的收盤價失敗，沒有昨收，還不能判斷進場，一分鐘後再查：%s", day, exc)
+        return None
+    if close is None:
+        logger.error("期交所還查不到 %s 的%s收盤價，沒有昨收，還不能判斷進場，一分鐘後再查",
+                     day, messages.product_text(indicator))
+        return None
+    logger.info("昨收 %s；群益最後一根 %s 收 %g（差 %+g）", close, f"{last_bar.start:%H:%M}",
+                last_bar.close, last_bar.close - close.price)
+    return close
 
 
 def _settlement_day(contract: ContractInfo | None, today: date) -> date | None:
@@ -1468,13 +1504,14 @@ def _send(config: settings.Config, notify: Callable[[str], bool], text: str) -> 
 
 
 def main(*, connect: Callable[[settings.Secrets], Broker] | None = None,
-         today: Callable[[], date] = date.today) -> int:
+         today: Callable[[], date] = date.today,
+         taifex: official.Download = official.download) -> int:
     """排程的進入點（ticket 10 建排程）。登入、收行情、判斷進場、13:20 結束。
 
     **這裡是唯一建立真實 broker 與 Discord 連線的地方**：`run()` 不知道自己拿到的是
     真的還是假的，測試因此能在沒有群益元件的機器上跑完整個流程。`connect` 用 `.env` 的帳密
-    建立 broker（預設是群益），`today` 回答今天是哪一天（預設讀系統日期）——測試換掉的就是
-    這兩個接縫：broker 與時間。
+    建立 broker（預設是群益），`today` 回答今天是哪一天（預設讀系統日期），`taifex` 向期交所查
+    昨收——測試換掉的就是這三個接縫：broker、時間、期交所。
     """
     from notifiers import discord
 
@@ -1491,7 +1528,8 @@ def main(*, connect: Callable[[settings.Secrets], Broker] | None = None,
         broker = (connect or _capital)(secrets)
         webhook = secrets.discord_webhook
         try:
-            run(broker, config, today=day, notify=lambda text: discord.send(text, webhook))
+            run(broker, config, today=day, notify=lambda text: discord.send(text, webhook),
+                taifex=taifex)
         except BrokerError as exc:
             logger.error("盤中程式中止：%s", exc)
             return 1

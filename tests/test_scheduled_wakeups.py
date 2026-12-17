@@ -19,6 +19,7 @@ from day_script import (DAY, PREVIOUS_DAY, at, main_env, make_config, run_day, w
 from recording import RecordingNotifier
 import exit_program
 import heartbeat
+from fake_taifex import FakeTaifex
 import intraday
 
 
@@ -73,7 +74,7 @@ def test_a_failed_login_is_reported_at_once_with_how_to_get_going_again():
     notifier = RecordingNotifier()
     with pytest.raises(LoginFailed):
         intraday.run(FakeBroker(login_error=LoginFailed("群益登入失敗，代碼 1001：密碼錯誤")),
-                     make_config(), today=DAY, notify=notifier)
+                     make_config(), today=DAY, notify=notifier, taifex=FakeTaifex())
     assert notifier.sent == [
         "【要你處理】PTS 盤中程式登入失敗，今天不再自動登入\n"
         "原因：群益登入失敗，代碼 1001：密碼錯誤\n"
@@ -153,11 +154,11 @@ def test_a_second_intraday_program_started_while_one_is_running_does_nothing(tmp
             super().login()
             # 第一個還在跑的時候，又被啟動一次
             locked_out = FakeBroker(login_error=AssertionError("另一個盤中程式在跑，不該登入"))
-            second.append(intraday.main(connect=lambda secrets: locked_out, today=lambda: DAY))
+            second.append(intraday.main(connect=lambda secrets: locked_out, today=lambda: DAY, taifex=FakeTaifex()))
 
-    assert intraday.main(connect=lambda secrets: _FirstOne(), today=lambda: DAY) == 0
+    assert intraday.main(connect=lambda secrets: _FirstOne(), today=lambda: DAY, taifex=FakeTaifex()) == 0
     assert second == [0]
 
     # 第一個結束之後再啟動：照常登入（這次的登入因網路失敗，`main()` 回 1，下一分鐘再試）
     offline = FakeBroker(login_error=LoginUnavailable("群益登入沒有成功（網路或群益主機），代碼 1108"))
-    assert intraday.main(connect=lambda secrets: offline, today=lambda: DAY) == 1
+    assert intraday.main(connect=lambda secrets: offline, today=lambda: DAY, taifex=FakeTaifex()) == 1

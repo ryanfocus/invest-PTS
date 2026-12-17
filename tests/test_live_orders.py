@@ -24,6 +24,7 @@ from day_script import (DAY, DROP, PREVIOUS_DAY, SENDING_MARKER, at, calm_histor
 from fake_skcom import (TMF_INDEX, TX_INDEX, FakeSkcom, TickingClock, capital_broker, reply_row,
                         tick_at, trade_info_event)
 from recording import RecordingNotifier
+from fake_taifex import FakeTaifex, matching
 import intraday
 import position_file
 import sim_position
@@ -99,7 +100,7 @@ def test_orders_are_prepared_before_the_market_is_subscribed():
     broker = _PreparedFirst(events=rally("08:45", 5) + [trade(at("08:50:00"), 45150)],
                             contracts=contracts(),
                             minute_bars={PREVIOUS_DAY: calm_history(45000)})
-    intraday.run(broker, LIVE, today=DAY, notify=RecordingNotifier())
+    intraday.run(broker, LIVE, today=DAY, notify=RecordingNotifier(), taifex=matching(broker.bars_given))
     assert broker.prepared_when_subscribed
     assert len(broker.orders) == 1
 
@@ -282,7 +283,7 @@ def test_the_fill_is_on_file_before_the_message_goes_out():
                         events=rally("08:45", 6) + [trade(at("08:51:00"), 45160)],
                         minute_bars={PREVIOUS_DAY: calm_history(45000)})
     notifier = _SnapshotNotifier()
-    intraday.run(broker, LIVE, today=DAY, notify=notifier)
+    intraday.run(broker, LIVE, today=DAY, notify=notifier, taifex=matching(broker.bars_given))
     assert notifier.lots_on_file == [1, 2]
 
 
@@ -322,7 +323,7 @@ def test_a_fill_that_cannot_be_written_to_the_position_file_is_reported_and_ends
                         events=rally("08:45", 6) + [trade(at("08:51:00"), 45160)],
                         minute_bars={PREVIOUS_DAY: calm_history(45000)})
     notifier = RecordingNotifier()
-    outcome = intraday.run(broker, LIVE, today=DAY, notify=notifier)
+    outcome = intraday.run(broker, LIVE, today=DAY, notify=notifier, taifex=matching(broker.bars_given))
 
     assert [(o.side, o.lots) for o in broker.orders] == [(BUY, 1)]
     assert notifier.sent == [
@@ -630,7 +631,8 @@ def test_fills_of_other_orders_on_the_shared_reply_line_never_become_ptss_positi
     broker = capital_broker(skcom, connect_timeout=1, fill_timeout=1,
                             now=TickingClock(at("08:50:00"), timedelta(minutes=10)))
     notifier = RecordingNotifier()
-    intraday.run(broker, LIVE, today=DAY, notify=notifier)
+    intraday.run(broker, LIVE, today=DAY, notify=notifier,
+                 taifex=FakeTaifex({("TX", PREVIOUS_DAY): 45000}))
 
     # 市價（M）、IOC（1）、倉別自動（2）、微台不標當沖（0）、買進（0）——送到群益的就是這些
     assert [(o.bstrStockNo, o.sBuySell, o.nQty, o.bstrPrice, o.sTradeType, o.sNewClose,

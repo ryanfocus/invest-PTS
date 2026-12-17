@@ -100,6 +100,11 @@ class FakeBroker:
         self._contracts_error.next()
         return dict(self._contracts)
 
+    @property
+    def bars_given(self) -> dict[date, list[MinuteBar]]:
+        """建立時給的 1 分 K。假期交所照它說同一個收盤價（`tests/fake_taifex.matching`）。"""
+        return self._minute_bars
+
     def minute_bars(self, day: date, indicator: str) -> list[MinuteBar]:
         """劇本裡那一天的 1 分 K。`indicator` 只檢查、記下，不使用（劇本只有一份）。"""
         _check_indicator(indicator)
