@@ -303,23 +303,24 @@ def entries_not_fully_judged(*, at: datetime, indicator: str, no_history: bool,
     收盤價（ticket 13），`no_contract_for` 是查不到近月合約的交易商品（自動下單打開時）。
     """
     name = _PRODUCT_TEXT[indicator]
-    missing = []
+    capital, taifex = "群益主機", "期交所網站"
+    missing: list[tuple[str, str]] = []         # (哪裡查不到, 講給使用者的那一行)
     if no_history:
-        missing.append(f"查不到前一個交易日的{name} 1 分 K（昨收、RSI 暖身）：條件 1～4 都判斷不了。")
+        missing.append((capital, f"查不到前一個交易日的{name} 1 分 K（RSI 暖身，也要靠它知道昨收查哪一天）："
+                                 "條件 1～4 都判斷不了。"))
     if no_close:
-        missing.append(f"查不到期交所公布的前一個交易日{name}收盤價（昨收）：不知道開高還是開低，"
-                       "條件 1～4 都判斷不了。")
-    where = "、".join(w for w, missing_here in (
-        ("群益主機", no_history or no_settlement_day or no_contract_for is not None),
-        ("期交所網站", no_close)) if missing_here)
+        missing.append((taifex, f"查不到期交所公布的前一個交易日{name}收盤價（昨收）：不知道開高還是開低，"
+                                "條件 1、2 判斷不了。"))
     if no_settlement_day:
-        missing.append(f"查不到商品清單裡{name}近月的結算日：不知道今天是不是結算週，條件 3、4 停用。")
+        missing.append((capital, f"查不到商品清單裡{name}近月的結算日：不知道今天是不是結算週，"
+                                 "條件 3、4 停用。"))
     if no_contract_for is not None:
-        missing.append(f"查不到{_PRODUCT_TEXT[no_contract_for]}的近月合約（下單代碼）："
-                       "條件成立也不能下單。")
+        missing.append((capital, f"查不到{_PRODUCT_TEXT[no_contract_for]}的近月合約（下單代碼）："
+                                 "條件成立也不能下單。"))
+    where = "或".join(dict.fromkeys(source for source, _ in missing))
     return (
         f"PTS 到 {strategy.EARLY_START:%H:%M} 還有資料查不到，今天的進場判斷不完整\n"
-        + "".join(f"{line}\n" for line in missing)
+        + "".join(f"{line}\n" for _, line in missing)
         + "盤中程式每分鐘再查一次，查到之後就照常判斷，不另外通知。原始行情照常記錄，"
         "已經有的部位照常了結。\n"
         f"通常不必處理（多半是{where}一時查不到）；想知道原因請看 {log}。\n"

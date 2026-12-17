@@ -13,8 +13,11 @@ from datetime import date
 import pytest
 
 from broker import MTX_CODE, TX_CODE, ProductListUnavailable
-from day_script import (SETTLEMENT_DAY, at, clock, contracts, make_config, minute, product_trade,
-                        rally, run_day, trade, trading_tx)
+from day_script import (DAY, SETTLEMENT_DAY, at, clock, contracts, make_config, minute,
+                        product_trade, rally, run_day, trade, trading_tx)
+from fake_taifex import FakeTaifex
+import sim_position
+import strategy
 
 
 def _run(events, *, config=None, last_trading_day: date = SETTLEMENT_DAY):
@@ -50,6 +53,22 @@ def test_a_bichai_jump_before_0945_adds_a_lot_at_once_even_while_losing():
         "2026/11/09 08:51:00",
     ]
     assert broker.orders == []
+
+
+def test_without_yesterdays_close_from_taifex_condition_3_still_adds_to_the_position():
+    """期交所查不到昨收只擋條件 1、2（開高／開低）；條件 3、4 看的是手上部位的方向，不看昨收。
+    盤中重啟前已經模擬進了一口多單（45150）：08:51 判斷 08:50 那根筆差跳增，照樣加碼。
+    08:50 的告警講明判斷不了的只有條件 1、2。"""
+    sim_position.write(DAY, strategy.Position(strategy.LONG, 1, 45150))
+    _, sent, _ = run_day(_jump_before_0945(), contracts=contracts(SETTLEMENT_DAY),
+                         taifex=FakeTaifex())
+    assert "前一個交易日大台收盤價（昨收）：不知道開高還是開低，條件 1、2 判斷不了。" in sent[0]
+    assert sent[1:] == [
+        "【模擬】PTS 做多：買進微台 1 口 @ 45149\n"
+        "觸發：條件 3（追多加碼）\n"
+        "累計：多單 2 口，均價 45149.5\n"
+        "2026/11/09 08:51:00",
+    ]
 
 
 # --- 突破進場（規格第 19–21 條）---

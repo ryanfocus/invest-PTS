@@ -10,6 +10,8 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
+from broker import INDICATOR_NAMES
+
 FIXTURES = Path(__file__).parent / "fixtures" / "taifex"
 
 HEADER = ("交易日期,契約,到期月份(週別),開盤價,最高價,最低價,收盤價,漲跌價,漲跌%,成交量,結算價,"
@@ -78,6 +80,6 @@ def matching(minute_bars: dict) -> FakeTaifex:
     closes = {}
     for day, bars in minute_bars.items():
         if bars:
-            for commodity in ("TX", "MTX"):
+            for commodity in INDICATOR_NAMES:
                 closes[(commodity, day)] = bars[-1].close
     return FakeTaifex(closes)

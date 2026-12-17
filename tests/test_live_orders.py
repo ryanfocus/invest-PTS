@@ -17,14 +17,14 @@ import pytest
 from broker import (BUY, MTX_CODE, SELL, TMF_CODE, TX_CODE, ContractInfo, OrderFailed,
                     ProductListUnavailable)
 from broker.fake import FakeBroker
-from day_script import (DAY, DROP, PREVIOUS_DAY, SENDING_MARKER, at, calm_history, clock,
+from day_script import (DAY, DROP, PREVIOUS_DAY, SENDING_MARKER, at, calm_history, clock, run_intraday,
                         contracts, lock_position_file, lock_position_file_once_sent, make_config,
                         minute, position_content, position_on_file as _file, rally,
                         restarted_at, run_day, trade, until, write_position_file)
 from fake_skcom import (TMF_INDEX, TX_INDEX, FakeSkcom, TickingClock, capital_broker, reply_row,
                         tick_at, trade_info_event)
 from recording import RecordingNotifier
-from fake_taifex import FakeTaifex, matching
+from fake_taifex import FakeTaifex
 import intraday
 import position_file
 import sim_position
@@ -100,7 +100,7 @@ def test_orders_are_prepared_before_the_market_is_subscribed():
     broker = _PreparedFirst(events=rally("08:45", 5) + [trade(at("08:50:00"), 45150)],
                             contracts=contracts(),
                             minute_bars={PREVIOUS_DAY: calm_history(45000)})
-    intraday.run(broker, LIVE, today=DAY, notify=RecordingNotifier(), taifex=matching(broker.bars_given))
+    run_intraday(broker, LIVE, notify=RecordingNotifier())
     assert broker.prepared_when_subscribed
     assert len(broker.orders) == 1
 
@@ -283,7 +283,7 @@ def test_the_fill_is_on_file_before_the_message_goes_out():
                         events=rally("08:45", 6) + [trade(at("08:51:00"), 45160)],
                         minute_bars={PREVIOUS_DAY: calm_history(45000)})
     notifier = _SnapshotNotifier()
-    intraday.run(broker, LIVE, today=DAY, notify=notifier, taifex=matching(broker.bars_given))
+    run_intraday(broker, LIVE, notify=notifier)
     assert notifier.lots_on_file == [1, 2]
 
 
@@ -323,7 +323,7 @@ def test_a_fill_that_cannot_be_written_to_the_position_file_is_reported_and_ends
                         events=rally("08:45", 6) + [trade(at("08:51:00"), 45160)],
                         minute_bars={PREVIOUS_DAY: calm_history(45000)})
     notifier = RecordingNotifier()
-    outcome = intraday.run(broker, LIVE, today=DAY, notify=notifier, taifex=matching(broker.bars_given))
+    outcome = run_intraday(broker, LIVE, notify=notifier)
 
     assert [(o.side, o.lots) for o in broker.orders] == [(BUY, 1)]
     assert notifier.sent == [

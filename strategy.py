@@ -88,7 +88,9 @@ class Situation:
 
     bars: Sequence[indicators.ClosedBar]
     today_open: float | None            # 今天 08:45 那根的開盤價；沒有那根就是不知道
-    yesterday_close: float              # 前一交易日指標商品日盤最後一根的收盤價
+    # 昨收：期交所公布的前一交易日指標商品日盤收盤價（ticket 13）。None 是期交所還查不到：
+    # 不知道開高還是開低，條件 1、2 不成立；條件 3、4 不看它
+    yesterday_close: float | None
     now: datetime
     position: Position | None
     product_price: float | None         # 交易商品的現價（最新一筆成交）
@@ -167,7 +169,8 @@ def _early(s: Situation, last: indicators.ClosedBar,
            previous: indicators.ClosedBar) -> tuple[str, Condition] | None:
     """條件 1、2：筆差、開高／開低、紅K／黑K、RSI、部位不虧，五項同時成立。"""
     value = rsi(s.bars)
-    if s.today_open is None or value is None or last.bichai is None or not _not_losing(s):
+    if (s.today_open is None or s.yesterday_close is None or value is None
+            or last.bichai is None or not _not_losing(s)):
         return None
     rising = last.bar.open > previous.bar.open        # 紅K（作者的定義，規格第 6 條）
     falling = last.bar.open < previous.bar.open       # 黑K

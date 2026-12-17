@@ -22,12 +22,13 @@ from typing import Callable
 
 import requests
 
-from broker import INDICATOR_NAMES
+from broker import INDICATOR_NAME_OF
 
 URL = "https://www.taifex.com.tw/cht/3/dlFutDataDown"
 
-# 盤中程式在事件迴圈裡查（`intraday._Lookups`，每分鐘再查一次），等太久的話行情跟著卡住
-_TIMEOUT = (5, 10)
+# 盤中程式在事件迴圈裡查（`intraday._Lookups`，查不到每分鐘再查，到 09:45 為止），等太久的話
+# 行情跟著卡住。⚠️ 這只限制連線與每一次讀取，DNS 查詢不在內
+_TIMEOUT = (3, 7)
 
 # (期交所商品代號 TX／MTX, 交易日) → 期交所回應的原始位元組（cp950）。測試換成假的
 Download = Callable[[str, date], bytes]
@@ -77,7 +78,7 @@ def download(commodity: str, day: date) -> bytes:
 def previous_close(indicator: str, day: date, fetch: Download) -> Close | None:
     """期交所公布的 `day` 指標商品（`TX_CODE`／`MTX_CODE`）近月一般時段收盤價。
     還沒公布（或那天沒有交易）是 None；問不到、看不懂是 `Unavailable`。"""
-    commodity = next(name for name, code in INDICATOR_NAMES.items() if code == indicator)
+    commodity = INDICATOR_NAME_OF[indicator]
     text = fetch(commodity, day).decode(_ENCODING, errors="replace")
     # ⚠️ 期交所出錯時回 HTML 錯誤頁，HTTP 狀態碼照樣是 200；真的沒有資料時回的是只有標題列的
     #    CSV（invest-os 2026-11-30 實測）。兩者要分開：前者不能當成「還沒公布」。

@@ -214,6 +214,14 @@ def run_day(events, *, config: settings.Config | None = None, today: date = DAY,
     return broker, notifier.sent, outcome
 
 
+def run_intraday(broker: FakeBroker, config: settings.Config, *, notify,
+                 today: date = DAY) -> intraday.SessionOutcome:
+    """測試自己建 broker（群益元件換成假的、或要先看它的狀態）時跑一輪盤中程式：期交所（昨收）
+    和那個 broker 的 1 分 K 說同一個收盤價。`intraday.run` 多了參數，只改這裡。"""
+    taifex = matching(broker.bars_given) if isinstance(broker, FakeBroker) else FakeTaifex()
+    return intraday.run(broker, config, today=today, notify=notify, taifex=taifex)
+
+
 # ── 部位檔（兩支程式之間的約定，測試裡逐字寫出來）────────────────────────────
 
 # `position_content(某欄位=DROP)`：那一欄不寫（「少了欄位」的部位檔）

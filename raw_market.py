@@ -32,7 +32,7 @@ from datetime import date, datetime
 from typing import IO, Any
 
 import paths
-from broker import INDICATOR_NAMES, IndicatorTrade, IndicatorTradeCounts
+from broker import INDICATOR_NAME_OF, IndicatorTrade, IndicatorTradeCounts
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ HEADER = ("time", "price", "buy_count", "sell_count")
 
 
 # 報價代碼 → 檔名開頭（期交所的商品代號，和設定檔寫的一樣）
-PREFIXES = {code: name for name, code in INDICATOR_NAMES.items()}
+PREFIXES = INDICATOR_NAME_OF
 
 
 def path_for(day: date, indicator: str) -> str:

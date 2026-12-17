@@ -38,6 +38,8 @@ PRODUCT_NAMES = {"TX": TX_CODE, "MTX": MTX_CODE, "TMF": TMF_CODE}
 # 指標商品只能是大台或小台：策略的門檻（筆差 ±1000…）不變，只換算指標的商品。
 INDICATOR_NAMES = {"TX": TX_CODE, "MTX": MTX_CODE}
 INDICATOR_CODES = tuple(INDICATOR_NAMES.values())
+# 反查：TX_CODE → "TX"。原始行情檔名的前綴、期交所的商品代號都是這個名字
+INDICATOR_NAME_OF = {code: name for name, code in INDICATOR_NAMES.items()}
 
 # 期交所對**每筆市價委託**的口數上限：一般交易時段 10 口（自 108/5/27 起）。
 # PTS 只送市價 IOC、只在日盤交易，所以每一筆委託都受它限制；超過會被退單，

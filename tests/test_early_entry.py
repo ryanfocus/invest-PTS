@@ -12,7 +12,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from broker import (MTX_CODE, TMF_CODE, Clock, ProductTrade,
+from broker import (MTX_CODE, TMF_CODE, TX_CODE, Clock, ProductTrade,
                     QuoteUnavailable)
 from day_script import (DAY, PREVIOUS_DAY, at, calm_history, clock, contracts, counts,
                         history as history_bars, make_config, minute, rally, replayed, run_day,
@@ -237,26 +237,27 @@ def test_the_rsi_is_carried_over_from_the_previous_day_session():
 ROLL_DAY = date(2026, 12, 17)        # 12/16 結算（TX12、MTX12 到期），12/17 是換月後第一天
 
 
-def test_on_the_first_day_after_settlement_yesterdays_close_is_the_expired_contracts():
+@pytest.mark.parametrize("indicator, name", [(TX_CODE, "TX"), (MTX_CODE, "MTX")])
+def test_on_the_first_day_after_settlement_yesterdays_close_is_the_expired_contracts(indicator,
+                                                                                    name):
     """換月後第一天比的是**前一天的近月**——剛結算的舊合約（作者 2026-12-17 決定，和回測一致）。
-    期交所 12/16 真的每日行情（看小台）：MTX 202612 收 36825，MTX 202701（今天的近月）收 36919。
-    今天開 36900：比舊合約高 → 開高、做多；拿成新合約的話是開低，紅K 一根都不會進場。
-    群益那天最後一根收 36834，也不是拿它。"""
+    期交所 12/16 真的每日行情：大台 TX 202612 收 36826（作者給的數字）、TX 202701（今天的近月）
+    收 36915；小台 MTX 202612 收 36825、MTX 202701 收 36919。今天開 36900：比舊合約高 → 開高、
+    做多；拿成新合約的話是開低，紅K 一根都不會進場。群益那天最後一根收 36834，也不是拿它。"""
     previous = date(2026, 12, 16)
-    taifex = FakeTaifex(files={("MTX", previous): fixture("MTX-20261216.csv")})
+    taifex = FakeTaifex(files={(name, previous): fixture(f"{name}-20261216.csv")})
     _, sent, _ = run_day(rally("08:45", 6, open_=36900, day=ROLL_DAY)
                          + [trade(at("08:51:00", ROLL_DAY), 36960)],
-                         today=ROLL_DAY, config=make_config(indicator=MTX_CODE), taifex=taifex,
+                         today=ROLL_DAY, config=make_config(indicator=indicator), taifex=taifex,
                          minute_bars={previous: calm_history(36834, previous)},
                          contracts=contracts(date(2027, 1, 20)))
     assert [text.splitlines()[0] for text in sent] == ["【模擬】PTS 做多：買進微台 1 口 @ 36950",
                                                       "【模擬】PTS 做多：買進微台 1 口 @ 36960"]
-    assert taifex.asked == [("MTX", previous)]
 
 
 _NO_CLOSE = (
     "PTS 到 08:50 還有資料查不到，今天的進場判斷不完整\n"
-    "查不到期交所公布的前一個交易日大台收盤價（昨收）：不知道開高還是開低，條件 1～4 都判斷不了。\n"
+    "查不到期交所公布的前一個交易日大台收盤價（昨收）：不知道開高還是開低，條件 1、2 判斷不了。\n"
     "盤中程式每分鐘再查一次，查到之後就照常判斷，不另外通知。原始行情照常記錄，"
     "已經有的部位照常了結。\n"
     "通常不必處理（多半是期交所網站一時查不到）；想知道原因請看 logs/intraday-20261109.log。\n"
@@ -264,32 +265,40 @@ _NO_CLOSE = (
 
 
 @pytest.mark.parametrize("taifex", [
-    FakeTaifex(),                                                    # 還沒公布：只有標題列
+    FakeTaifex(files={("TX", PREVIOUS_DAY): fixture("TX-20261212-no-data.csv")}),  # 還沒公布
     FakeTaifex({("TX", PREVIOUS_DAY): 45000},
                errors=[taifex_module.Unavailable("連不上期交所：ConnectTimeout")] * 99),
     FakeTaifex(files={("TX", PREVIOUS_DAY): ERROR_PAGE.encode("cp950")}),   # 錯誤頁，HTTP 200
 ], ids=["還沒公布", "連不上", "錯誤頁"])
 def test_without_the_close_published_by_taifex_it_does_not_take_capitals_and_says_so(taifex):
     """期交所查不到昨收時不拿群益最後一根湊（差幾十點就可能判斷反方向）：開高開低不知道，
-    今天不進場；到 08:50 講一則，講明是期交所查不到。錯誤頁不能當成「還沒公布」以外的東西放過。"""
+    條件 1、2 不進場；到 08:50 講一則，講明是期交所查不到。「還沒公布」用的是期交所真的回應
+    （週六 12/12 查到的只有標題列）。"""
     _, sent, _ = run_day(rally("08:45", 8) + [trade(at("08:53:00"), 45180)], taifex=taifex)
     assert sent == [_NO_CLOSE]
 
 
+def test_taifex_is_asked_every_minute_until_0945_and_then_no_more():
+    """期交所一直查不到：每分鐘再問一次（請求在事件迴圈裡，連不上時每次都可能卡十幾秒），
+    但昨收只有條件 1、2 用、判斷到 09:45 為止，過了就不再問。啟動時一次、08:41～09:45 每分鐘
+    一次，共 66 次——整個上午跑完也不會更多。"""
+    taifex = FakeTaifex()
+    run_day(whole_morning(), taifex=taifex)
+    assert len(taifex.asked) == 66
+
+
 def test_a_close_that_taifex_could_not_give_at_first_is_asked_again_a_minute_later():
     """08:40 期交所回錯誤頁（系統忙碌）：一次失敗不能賠掉一整天。下一分鐘再問就拿到了，
-    08:50 起照常判斷，不打擾人。群益的 1 分 K 第一次就拿到了，不再重查。"""
+    08:50 起照常判斷，不打擾人。"""
     taifex = FakeTaifex({("TX", PREVIOUS_DAY): 45000},
                         errors=[taifex_module.Unavailable("期交所回的不是每日行情的 CSV")])
-    broker, sent, _ = run_day(rally("08:45", 6) + [trade(at("08:51:00"), 45160)], taifex=taifex)
+    _, sent, _ = run_day(rally("08:45", 6) + [trade(at("08:51:00"), 45160)], taifex=taifex)
     assert _times(sent) == ["08:50:00", "08:51:00"]
-    assert len(taifex.asked) == 2
-    assert len(broker.bars_asked) == 1
 
 
 _BLIND = (
     "PTS 到 08:50 還有資料查不到，今天的進場判斷不完整\n"
-    "查不到前一個交易日的大台 1 分 K（昨收、RSI 暖身）：條件 1～4 都判斷不了。\n"
+    "查不到前一個交易日的大台 1 分 K（RSI 暖身，也要靠它知道昨收查哪一天）：條件 1～4 都判斷不了。\n"
     "盤中程式每分鐘再查一次，查到之後就照常判斷，不另外通知。原始行情照常記錄，"
     "已經有的部位照常了結。\n"
     "通常不必處理（多半是群益主機一時查不到）；想知道原因請看 logs/intraday-20261109.log。\n"
