@@ -54,7 +54,6 @@ def _shipped_without(dotted_key: str) -> dict:
     "order.auto_enabled",
     "order.product",
     "order.indicator",
-    "order.lots_per_entry",
     "order.max_position",
     "discord.enabled",
 ])
@@ -69,7 +68,7 @@ def test_a_section_with_every_key_commented_out_names_a_key_in_it():
     """`order:` 底下全部註解掉，yaml 給的是 `order: None`。錯誤訊息仍要講出
     `order.` 底下缺的是哪一個，不可以是一個看不出鍵名的 TypeError。"""
     raw = _shipped_text_with_commented_out(
-        "order.auto_enabled", "order.product", "order.indicator", "order.lots_per_entry",
+        "order.auto_enabled", "order.product", "order.indicator",
         "order.max_position")
     assert raw["order"] is None, "前提：這正是 yaml 對空區段給的形狀"
     with pytest.raises(settings.SettingsError, match=r"order\.\w+"):
@@ -182,36 +181,12 @@ def test_an_unknown_indicator_stops_startup_and_lists_the_choices(value):
 # --- 口數（規格第 25、33、44 條）---
 
 
-def test_the_shipped_lot_settings_are_the_specs_defaults():
-    """規格第 44 條：每次進場 1 口、加碼上限 20 口。"""
-    cfg = settings.load()
-    assert (cfg.lots_per_entry, cfg.max_position) == (1, 20)
-
-
-@pytest.mark.parametrize("value", [0, -1, 11, 1.5, "1", True, None])
-def test_lots_per_entry_outside_one_to_ten_stops_startup(value):
-    """**期交所限制每筆市價委託最多 10 口**（一般交易時段）。
-
-    超過會被退單，而退單訊息看不出是這個原因——每次進場都失敗一次。
-    `True` 也要擋：yaml 的 `yes` 是布林值，而 Python 的 True 剛好等於 1。
-    """
-    with pytest.raises(settings.SettingsError, match="order.lots_per_entry"):
-        settings.build(_shipped_with("order.lots_per_entry", value))
-
-
-def test_ten_lots_per_entry_is_the_cap_itself_and_is_accepted():
-    assert settings.build(_shipped_with("order.lots_per_entry", 10)).lots_per_entry == 10
+def test_the_shipped_position_limit_is_the_specs_default():
+    """規格第 44 條：加碼上限 20 口（每次進場一口是策略常數，不在設定檔）。"""
+    assert settings.load().max_position == 20
 
 
 @pytest.mark.parametrize("value", [0, -5, "20", 20.0, False, None])
 def test_a_max_position_that_is_not_a_positive_whole_number_stops_startup(value):
     with pytest.raises(settings.SettingsError, match="order.max_position"):
         settings.build(_shipped_with("order.max_position", value))
-
-
-def test_a_max_position_smaller_than_one_entry_stops_startup():
-    """上限比一次進場還小，等於永遠進不了場——那不會是使用者想要的。"""
-    raw = _shipped_with("order.lots_per_entry", 3)
-    raw["order"]["max_position"] = 2
-    with pytest.raises(settings.SettingsError, match="order.max_position"):
-        settings.build(raw)

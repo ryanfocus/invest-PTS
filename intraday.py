@@ -980,7 +980,6 @@ class _Trading:
             now=now,
             position=self.position,
             product_price=self.product_price,
-            lots_per_entry=self._config.lots_per_entry,
             max_position=self._config.max_position,
             breakout=self.breakout,
             settlement_day=self.settlement_day,

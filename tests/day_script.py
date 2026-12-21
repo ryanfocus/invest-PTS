@@ -189,7 +189,7 @@ def make_config(**overrides) -> settings.Config:
     """使用者的設定。**預設不下單**（模擬模式）：會下單的測試自己寫明
     `auto_order_enabled=True`，哪些測試會碰下單 API 在測試碼裡看得見（invest-os 的前例）。"""
     values = dict(auto_order_enabled=False, product=TMF_CODE, indicator=TX_CODE,
-                  lots_per_entry=1, max_position=20, discord_enabled=True)
+                  max_position=20, discord_enabled=True)
     values.update(overrides)
     return settings.Config(**values)
 
@@ -319,7 +319,7 @@ WEBHOOK = "https://discord.invalid/api/webhooks/1/x"
 
 def settings_yaml(*, auto: str = "false", product: str = "TMF", discord: str = "true") -> str:
     """設定檔（`config/settings.yaml`）的原始內容，值照字面寫進去（寫錯的值也可以）。"""
-    return (f"order:\n  auto_enabled: {auto}\n  product: {product}\n  lots_per_entry: 1\n"
+    return (f"order:\n  auto_enabled: {auto}\n  product: {product}\n"
             f"  max_position: 20\ndiscord:\n  enabled: {discord}\n")
 
 

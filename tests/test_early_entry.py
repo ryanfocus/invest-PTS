@@ -77,23 +77,6 @@ def test_entries_stop_at_the_position_cap():
     assert sent[-1].splitlines()[2] == "累計：多單 3 口，均價 45160"
 
 
-def test_several_lots_per_entry_are_cut_to_what_is_left_under_the_cap():
-    """每次 3 口、加碼上限 5：08:50 進 3 口；08:51 只剩 2 口的空間，進 2 口；之後滿了。
-    均價照口數加權：(45150 × 3 + 45160 × 2) ÷ 5 = 225770 ÷ 5 = 45154。"""
-    _, sent = _run(rally("08:45", 7) + [trade(at("08:52:00"), 45170)],
-                   config=make_config(lots_per_entry=3, max_position=5))
-    assert sent == [
-        "【模擬】PTS 做多：買進微台 3 口 @ 45150\n"
-        "觸發：條件 1（早盤做多）\n"
-        "累計：多單 3 口，均價 45150\n"
-        "2026/11/09 08:50:00",
-        "【模擬】PTS 做多：買進微台 2 口 @ 45160\n"
-        "觸發：條件 1（早盤做多）\n"
-        "累計：多單 5 口，均價 45154\n"
-        "2026/11/09 08:51:00",
-    ]
-
-
 def test_the_average_is_weighted_by_lots_and_shown_to_two_decimals():
     """三口成交在 45150、45160、45171：均價 135481 ÷ 3 = 45160.333…，訊息寫 45160.33。"""
     events = (rally("08:45", 6)

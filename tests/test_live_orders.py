@@ -183,16 +183,6 @@ def test_on_the_settlement_day_it_trades_the_contract_expiring_that_day():
 # --- 記實際成交（規格第 29 條）---
 
 
-def test_a_partial_fill_is_recorded_and_reported_as_the_lots_actually_filled():
-    """每次 3 口，IOC 只成交 1 口：部位檔、訊息、之後的加碼上限都照 1 口算。"""
-    broker, sent = _run(rally("08:45", 5) + [trade(at("08:50:00"), 45150)],
-                        config=make_config(auto_order_enabled=True, lots_per_entry=3), fills=[1])
-    assert [o.lots for o in broker.orders] == [3]
-    assert _file()["entries"] == [{"order_seq": "2315610000001", "lots": 1, "price": 45150.0}]
-    assert sent[0].splitlines()[0] == "PTS 做多：買進微台 1 口 @ 45150"
-    assert sent[0].splitlines()[2] == "累計：多單 1 口，均價 45150"
-
-
 def test_an_order_that_fills_nothing_changes_nothing_and_the_next_minute_tries_again():
     """市價 IOC 當下沒有對手價：0 口，委託結束。沒有成交就沒有訊息、不寫部位檔；
     條件下一分鐘仍然成立就再送一次。"""
@@ -216,27 +206,18 @@ def test_an_order_that_fills_nothing_on_the_only_chance_leaves_no_position_file(
 
 
 def test_every_order_is_kept_with_its_own_sequence_and_the_average_comes_from_them():
-    """兩口成交在 45150、45160（08:51 那一筆只成交 2 口裡的 1 口）。均價由明細算：
-    (45150 × 2 + 45160 × 1) ÷ 3 = 45153.33。每一則訊息都帶累計，看最新的一則就知道部位。"""
+    """兩口成交在 45150、45160，各自一筆。均價由明細算：(45150 + 45160) ÷ 2 = 45155。
+    每一則訊息都帶累計，看最新的一則就知道部位。"""
     broker, sent = _run(rally("08:45", 6) + [trade(at("08:51:00"), 45160)],
-                        config=make_config(auto_order_enabled=True, lots_per_entry=2), fills=[2, 1])
+                        config=make_config(auto_order_enabled=True))
     assert _file()["entries"] == [
-        {"order_seq": "2315610000001", "lots": 2, "price": 45150.0},
+        {"order_seq": "2315610000001", "lots": 1, "price": 45150.0},
         {"order_seq": "2315610000002", "lots": 1, "price": 45160.0},
     ]
     assert sent[-1] == ("PTS 做多：買進微台 1 口 @ 45160\n"
                         "觸發：條件 1（早盤做多）\n"
-                        "累計：多單 3 口，均價 45153.33\n"
+                        "累計：多單 2 口，均價 45155\n"
                         "2026/11/09 08:51:00")
-
-
-def test_the_cap_counts_the_lots_actually_filled():
-    """加碼上限 3、每次 2 口。08:50 只成交 1 口 → 08:51 還有 2 口的空間，送 2 口；
-    滿了之後就不再送。照委託口數算的話，08:51 只會送 1 口。"""
-    broker, _ = _run(rally("08:45", 8) + [trade(at("08:53:00"), 45180)],
-                     config=make_config(auto_order_enabled=True, lots_per_entry=2, max_position=3), fills=[1, 2])
-    assert [o.lots for o in broker.orders] == [2, 2]
-    assert sum(e["lots"] for e in _file()["entries"]) == 3
 
 
 def test_a_touched_breakout_sends_a_real_order_like_any_other_entry():
@@ -455,11 +436,11 @@ def test_a_position_already_on_file_today_decides_the_product_not_the_settings()
 
 
 def test_the_lots_on_file_count_toward_the_cap():
-    """加碼上限 3、每次 2 口、部位檔已有 2 口：今天只剩 1 口的空間，第一筆就只送 1 口。
-    重啟時沒把檔裡的口數算進去的話，第一筆會送 2 口、衝過上限。"""
+    """加碼上限 3、部位檔已有 2 口：今天只剩 1 口的空間，08:50、08:51 兩次機會只送第一筆。
+    重啟時沒把檔裡的口數算進去的話，兩筆都會送、衝過上限。"""
     _on_file()
     broker, _ = _run(rally("08:45", 7) + [trade(at("08:52:00"), 45170)],
-                     config=make_config(auto_order_enabled=True, lots_per_entry=2, max_position=3))
+                     config=make_config(auto_order_enabled=True, max_position=3))
     assert [o.lots for o in broker.orders] == [1]
 
 

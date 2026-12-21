@@ -18,12 +18,12 @@ from dataclasses import dataclass, field
 import yaml
 
 import paths
-from broker import INDICATOR_NAMES, MARKET_ORDER_LOT_CAP, PRODUCT_NAMES
+from broker import INDICATOR_NAMES, PRODUCT_NAMES
 
 
 @dataclass(frozen=True)
 class Config:
-    """使用者可調的六個設定（規格第 8、42–45 條）。"""
+    """使用者可調的五個設定（規格第 8、42–45 條）。每次進場一口是策略常數，不在這裡。"""
 
     # 自動下單。**關閉時完全不呼叫下單 API**，只做模擬。
     auto_order_enabled: bool
@@ -32,7 +32,6 @@ class Config:
     # 指標商品的報價代碼（broker.INDICATOR_CODES 之一）：筆差、1 分 K、昨收、突破價都從它算。
     # 設定檔裡寫的是 TX／MTX。策略的門檻不變，只換算指標的商品。
     indicator: str
-    lots_per_entry: int
     # 加碼上限：PTS 一天的部位最多幾口，等待中的突破進場也算在內。
     max_position: int
     discord_enabled: bool
@@ -98,24 +97,11 @@ def build(raw: dict) -> Config:
 
 def _build(raw: _Tracked) -> Config:
     order = raw.section("order")
-    lots = _whole_number(order["lots_per_entry"], "order.lots_per_entry")
-    if lots > MARKET_ORDER_LOT_CAP:
-        raise SettingsError(
-            f"order.lots_per_entry 不可超過 {MARKET_ORDER_LOT_CAP}，目前是 {lots}。"
-            "期交所限制每筆市價委託口數（一般交易時段 10 口），超過會被退單。"
-        )
-    max_position = _whole_number(order["max_position"], "order.max_position")
-    if max_position < lots:
-        raise SettingsError(
-            f"order.max_position（{max_position}）比每次進場的口數（{lots}）還小，"
-            "這樣永遠進不了場"
-        )
     return Config(
         auto_order_enabled=_switch(order["auto_enabled"], "order.auto_enabled"),
         product=_product(order["product"]),
         indicator=_indicator(order["indicator"]),
-        lots_per_entry=lots,
-        max_position=max_position,
+        max_position=_whole_number(order["max_position"], "order.max_position"),
         discord_enabled=_switch(raw.section("discord")["enabled"], "discord.enabled"),
     )
 
@@ -124,7 +110,7 @@ def _whole_number(value: object, key: str) -> int:
     """≥ 1 的整數。
 
     ⚠️ `bool` 是 `int` 的子類：yaml 的 `yes` 會變成 True，而 True == 1。
-       不先排除的話，`lots_per_entry: yes` 會被當成 1 口放行。
+       不先排除的話，`max_position: yes` 會被當成 1 口放行。
     """
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise SettingsError(f"{key} 必須是 ≥ 1 的整數，目前是 {value!r}")

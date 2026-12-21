@@ -270,14 +270,13 @@ def test_switching_auto_order_on_during_the_day_does_not_send_real_orders_today(
     assert sent and all(m.startswith("【模擬】") for m in sent)
 
 
-def test_lots_and_the_position_limit_set_in_the_morning_hold_all_day():
-    """早上每次進場 1 口、加碼上限 3。當掉時使用者改成每次 2 口、上限 20：今天照早上的，
-    重啟前 2 口、重啟後再 1 口就到上限。"""
+def test_the_position_limit_set_in_the_morning_holds_all_day():
+    """早上加碼上限 3。當掉時使用者改成上限 20：今天照早上的，重啟前 2 口、重啟後再 1 口就到上限。"""
     run_day(until(_STRONG, at("08:51:40")),
             config=make_config(auto_order_enabled=True, max_position=3))
 
     second, _, _ = run_day(restarted_at(_STRONG, at("08:52:50")),
-                           config=make_config(auto_order_enabled=True, lots_per_entry=2))
+                           config=make_config(auto_order_enabled=True))
 
     assert [o.lots for o in second.orders] == [1]
 
@@ -287,7 +286,7 @@ def _settings_lost(rest_of_today: str, how: str) -> list[str]:
     return [f"PTS 今天第一次啟動時的設定記錄讀不到，今天其餘時間{rest_of_today}",
             "改設定最快下一個交易日才生效，今天第一次啟動時的自動下單開關卻查不到。為了不在今天中途"
             f"改成真的下單，只有部位檔裡已經有今天的真實成交才照常自動下單。{how}",
-            "每次進場口數、加碼上限照這一次讀到的設定檔。下一個交易日照設定檔正常啟動，不必處理；"
+            "加碼上限照這一次讀到的設定檔。下一個交易日照設定檔正常啟動，不必處理；"
             "想知道原因請看 logs/intraday-20261109.log。",
             "2026/11/09"]
 
@@ -354,6 +353,25 @@ def test_a_snapshot_written_before_the_indicator_setting_existed_means_the_big_c
 
     assert second.indicators == [TX_CODE]
     assert len(second.orders) == 2
+    assert not any("設定記錄讀不到" in m for m in sent)
+
+
+def test_a_snapshot_written_while_lots_per_entry_was_a_setting_is_still_read():
+    """換版那天，今天的設定記錄是舊版程式寫的，多一欄每次進場口數（2026-12-21 改成策略常數之前）。
+    不是讀不懂：照它的開關與上限跑，不必退回只模擬、也不必講。那一欄不用了，一律一次一口。"""
+    run_day(until(_STRONG, at("08:51:40")),
+            config=make_config(auto_order_enabled=True, max_position=3))
+    path = day_settings.path_for(DAY)
+    with open(path, encoding="utf-8") as fh:
+        old = json.load(fh)
+    old["lots_per_entry"] = 2
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(old, fh)
+
+    second, sent, _ = run_day(restarted_at(_STRONG, at("08:52:50")),
+                              config=make_config(auto_order_enabled=True))
+
+    assert [o.lots for o in second.orders] == [1]
     assert not any("設定記錄讀不到" in m for m in sent)
 
 

@@ -43,7 +43,7 @@ def _long(start: str = "08:45", **overrides) -> Situation:
                  [45110, 45120, 45130, 45140, 45150, 45160], 1500)
     s = Situation(bars=bars, today_open=45100.0, yesterday_close=YESTERDAY_CLOSE,
                   now=_after(bars), position=None, product_price=45160.0,
-                  lots_per_entry=1, max_position=20, breakout=None,
+                  max_position=20, breakout=None,
                   settlement_day=SETTLEMENT_DAY)
     return replace(s, **overrides)
 
@@ -54,7 +54,7 @@ def _short(start: str = "08:45", **overrides) -> Situation:
                  [44890, 44880, 44870, 44860, 44850, 44840], -1500)
     s = Situation(bars=bars, today_open=44900.0, yesterday_close=YESTERDAY_CLOSE,
                   now=_after(bars), position=None, product_price=44840.0,
-                  lots_per_entry=1, max_position=20, breakout=None,
+                  max_position=20, breakout=None,
                   settlement_day=SETTLEMENT_DAY)
     return replace(s, **overrides)
 
@@ -245,14 +245,9 @@ def test_at_the_position_cap_nothing_more_is_entered():
     assert strategy.decide(s) is None
 
 
-def test_an_entry_is_cut_to_what_is_left_under_the_cap():
-    """每次進 3 口、上限 20、已有 18 口：只剩 2 口的空間。"""
-    s = _long(position=Position(LONG, 18, 45000.0), lots_per_entry=3)
-    assert strategy.decide(s) == Enter(LONG, Condition.EARLY_LONG, 2)
-
-
-def test_each_entry_is_the_configured_number_of_lots():
-    assert strategy.decide(_long(lots_per_entry=3)) == Enter(LONG, Condition.EARLY_LONG, 3)
+def test_each_entry_is_one_lot_even_with_one_lot_left_under_the_cap():
+    s = _long(position=Position(LONG, 19, 45000.0))
+    assert strategy.decide(s) == Enter(LONG, Condition.EARLY_LONG, 1)
 
 
 # --- 條件 3、4：追價加碼（規格第 7、18、20、22 條）---
@@ -393,21 +388,21 @@ def test_a_jump_while_a_breakout_is_waiting_keeps_the_original_trigger():
     assert strategy.decide(s) == Breakout(LONG, Condition.CHASE_LONG, 45160, 1)
 
 
-@pytest.mark.parametrize("held, lots_per_entry, expected", [
-    (18, 3, Breakout(LONG, Condition.CHASE_LONG, 45160, 2)),
-    (20, 1, None),
+@pytest.mark.parametrize("held, expected", [
+    (19, Breakout(LONG, Condition.CHASE_LONG, 45160, 1)),
+    (20, None),
 ])
-def test_a_breakout_is_cut_to_what_is_left_under_the_cap(held, lots_per_entry, expected):
-    s = _chase_long("09:40", position=Position(LONG, held, 45200.0), lots_per_entry=lots_per_entry)
+def test_a_breakout_needs_one_lot_left_under_the_cap(held, expected):
+    s = _chase_long("09:40", position=Position(LONG, held, 45200.0))
     assert strategy.decide(s) == expected
 
 
-@pytest.mark.parametrize("waiting_lots, expected", [
-    (2, None), (1, Enter(LONG, Condition.EARLY_LONG, 1))])
-def test_the_cap_counts_a_waiting_breakout(waiting_lots, expected):
-    """加碼上限 20、已有 18 口：等待中的突破進場佔 2 口就滿了（規格第 25 條）。"""
-    waiting = Breakout(LONG, Condition.CHASE_LONG, 45300, waiting_lots)
-    s = _long(position=Position(LONG, 18, 45000.0), breakout=waiting)
+@pytest.mark.parametrize("held, expected", [
+    (19, None), (18, Enter(LONG, Condition.EARLY_LONG, 1))])
+def test_the_cap_counts_a_waiting_breakout(held, expected):
+    """加碼上限 20：已有 19 口時，等待中的突破進場佔 1 口就滿了（規格第 25 條）。"""
+    waiting = Breakout(LONG, Condition.CHASE_LONG, 45300, 1)
+    s = _long(position=Position(LONG, held, 45000.0), breakout=waiting)
     assert strategy.decide(s) == expected
 
 

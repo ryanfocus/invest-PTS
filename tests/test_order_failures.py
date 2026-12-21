@@ -172,19 +172,18 @@ def test_an_order_sent_without_a_fill_report_is_on_file_as_uncertain_and_ends_en
 
 
 def test_an_uncertain_order_after_earlier_fills_keeps_them_and_leaves_them_to_the_broker():
-    """重啟前已經有小台多單 2 口。這一筆委託 2 口，回報只看到 1 口就斷了：已知**至少**
-    成交 1 口。確認過的 2 口照留在明細裡（它們是真的），不確定的這一筆另外記，連同
-    已知的 1 口。小台標了當沖，券商 13:30 會強平帳上全部的小台：沒有要你做的事，不發 Discord。"""
+    """重啟前已經有小台多單 2 口。這一筆委託 1 口，回報還沒看到成交就斷了：不知道成交了沒。
+    確認過的 2 口照留在明細裡（它們是真的），不確定的這一筆另外記。小台標了當沖，券商 13:30 會強平帳上全部的小台：沒有要你做的事，不發 Discord。"""
     _on_file()
-    broker, sent = _run(_all_morning(), config=make_config(auto_order_enabled=True, lots_per_entry=2), order_errors=[
-        FillUnknown("30 秒內沒等到委託 2315610000001 結束（目前已知成交 1 口，委託 2 口）",
-                    order_seq="2315610000001", known_filled=1)])
+    broker, sent = _run(_all_morning(), config=make_config(auto_order_enabled=True), order_errors=[
+        FillUnknown("30 秒內沒等到委託 2315610000001 結束（目前已知成交 0 口，委託 1 口）",
+                    order_seq="2315610000001")])
 
-    assert [o.lots for o in broker.orders] == [2]
+    assert [o.lots for o in broker.orders] == [1]
     assert _file()["status"] == "UNCERTAIN"
     assert _file()["entries"] == [{"order_seq": "2315619999999", "lots": 2, "price": 45100.0}]
     assert _file()["uncertain"] == {"stage": "ENTRY", "order_seq": "2315610000001",
-                                    "requested_lots": 2, "known_filled": 1}
+                                    "requested_lots": 1, "known_filled": 0}
     assert sent == []
 
 

@@ -48,6 +48,7 @@ EARLY_START = time(8, 50)          # 條件 1、2 從 08:50 開始判斷
 EARLY_END = time(9, 45)            # 到 09:45（含）；條件 3、4 在這之後改用突破進場
 BREAKOUT_BARS = 5                  # 突破進場看最近 5 根 1 分 K 的最高點（空方為最低點）
 ENTRY_CUTOFF = time(13, 20)        # 進場截止：之後不再有任何新進場，盤中程式收工
+LOTS_PER_ENTRY = 1                 # 每次進場一口（規格第 44 條；使用者 2026-12-21 決定不做成設定）
 
 # 一次判斷直接讀到的最近幾根 1 分 K：突破進場的觸發價看最近 BREAKOUT_BARS 根的高低點，
 # RSI(5) 最近 5 次漲跌要 RSI_PERIOD + 1 根收盤價，紅K、筆差跳增看最後兩根。不是新的常數，
@@ -94,7 +95,6 @@ class Situation:
     now: datetime
     position: Position | None
     product_price: float | None         # 交易商品的現價（最新一筆成交）
-    lots_per_entry: int
     max_position: int                   # 加碼上限
     breakout: Breakout | None           # 等待中的突破進場
     # 近月合約的結算日（商品清單的最後交易日）。None 是查不到：不知道是不是結算週
@@ -103,7 +103,7 @@ class Situation:
 
 @dataclass(frozen=True)
 class Enter:
-    """市價進場。`lots` 已經扣掉加碼上限剩下的空間。"""
+    """市價進場 `lots` 口（策略固定一次一口，`LOTS_PER_ENTRY`）。"""
 
     direction: str
     condition: Condition
@@ -138,9 +138,9 @@ def decide(s: Situation) -> Enter | Breakout | None:
         return None
     held = s.position.lots if s.position else 0
     waiting = s.breakout.lots if s.breakout else 0
-    lots = min(s.lots_per_entry, s.max_position - held - waiting)
-    if lots <= 0:
+    if held + waiting + LOTS_PER_ENTRY > s.max_position:
         return None
+    lots = LOTS_PER_ENTRY
 
     last = s.bars[-1]
     previous = s.bars[-2] if len(s.bars) >= 2 else None
