@@ -6,7 +6,7 @@
 
 **Blocked by:** —
 
-**Status:** ready-for-human
+**Status:** resolved
 
 - [x] 設定檔 `order.indicator`（TX／MTX，預設 TX），缺鍵、寫錯（含 TMF）啟動就擋下來。
 - [x] 當天的設定快照記下指標商品：盤中改了，當天重啟照早上的，下一個交易日才生效。快照不見了時照今天的
