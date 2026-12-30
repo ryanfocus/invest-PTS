@@ -233,15 +233,19 @@ def test_a_tick_whose_time_cannot_be_read_is_skipped_and_the_stream_goes_on(capl
 @pytest.mark.parametrize("code, meaning", [(3002, "斷線"), (3021, "網路異常"),
                                            (3022, "Solace 底層錯誤"),
                                            (3033, "Solace Session down")])
-def test_a_quote_connection_that_drops_is_logged_and_the_clock_keeps_coming(caplog, code, meaning):
-    """群益用 `OnConnection` 的代碼告知報價連線斷了（文件 4-4-a、6 代碼表）。之後成交與筆數都
-    不會再來，但時鐘照樣每秒一個——盤中程式靠它發現報價中斷、3 分鐘後告警（test_quote_outage）。
-    log 寫下群益講的代碼與意思，查原因時才知道是網路、還是群益那邊。"""
+def test_a_quote_connection_that_drops_ends_the_stream(code, meaning):
+    """群益用 `OnConnection` 的代碼告知報價連線斷了（文件 4-4-a、6 代碼表）。之後成交與筆數都不會
+    再來，群益也不會自己接回來：2026-12-29 00:40 斷在 3033，到 13:20 一筆都沒有再收到。程式開著等的話，
+    排程看它「還在跑」就不叫新的，當天剩下的時間都沒有行情。所以斷了就結束串流：已經收到的照樣交出去，
+    然後是 `QuoteUnavailable`，盤中程式這一輪結束，下一分鐘排程叫醒時重新登入、重新訂閱（ticket 09
+    的重啟）。訊息寫下群益講的代碼與意思，查原因時才知道是網路、還是群益那邊。"""
     skcom = FakeSkcom(market=[tick_event(TX_INDEX, 20261109, 84500, 4500000),
                               ("OnConnection", (code, 0))])
     now = TickingClock(datetime(2026, 11, 9, 8, 45, 0), timedelta(seconds=1))
-    stream = _broker(skcom, now=now).events(TX_CODE, TMF_CODE)
-    assert [type(e).__name__ for e in islice(stream, 6)] == [
-        "Clock", "IndicatorTrade", "Clock", "Clock", "Clock", "Clock"]
-    assert any(r.levelname == "WARNING" and f"代碼 {code}" in r.getMessage()
-               and meaning in r.getMessage() for r in caplog.records)
+    received = []
+    with pytest.raises(QuoteUnavailable) as exc:
+        for event in _broker(skcom, now=now).events(TX_CODE, TMF_CODE):
+            received.append(event)
+            assert len(received) < 10, "斷線之後串流沒有結束"
+    assert [type(e).__name__ for e in received] == ["Clock", "IndicatorTrade"]
+    assert f"代碼 {code}" in str(exc.value) and meaning in str(exc.value)

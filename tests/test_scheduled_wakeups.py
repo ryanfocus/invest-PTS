@@ -137,6 +137,26 @@ def test_a_failed_login_on_the_previous_trading_day_does_not_stop_today():
     assert outcome.ending == intraday.Ending.CUTOFF
 
 
+# --- 只在 08:40～13:20 之間登入 ---
+
+
+def _no_connection(secrets):
+    raise AssertionError("這個時候不該建立群益連線")
+
+
+@pytest.mark.parametrize("now", [at("21:48:00", PREVIOUS_DAY), at("00:00:00"), at("08:39:59"),
+                                 at("13:20:00")],
+                         ids=["前一晚補跑", "午夜跨日", "08:40之前", "13:20收工那一刻"])
+def test_a_wake_up_outside_0840_to_1320_does_not_log_in(tmp_path, monkeypatch, now):
+    """電腦當天 08:40 沒開，晚上才開機：排程補跑那一次，接著每分鐘叫醒、一連 4 小時 40 分，會跨過午夜
+    （2026-12-28 21:48 開機，叫到隔天 02:28 左右）。過了午夜那一次，日期已經是下一個交易日、還沒開盤——
+    登入的話就要撐著一條連線等到 08:45。12/29 00:40 群益斷線、程式沒結束，08:40 正常的那一次被當成
+    「已經在跑」略過，一整天沒有行情。所以 08:40 之前、13:20 之後被叫醒都不登入，直接結束：
+    08:40 的排程照常會來。"""
+    main_env(tmp_path, monkeypatch)
+    assert intraday.main(connect=_no_connection, now=lambda: now, taifex=FakeTaifex()) == 0
+
+
 # --- 同一時間只有一個盤中程式 ---
 
 
@@ -154,11 +174,11 @@ def test_a_second_intraday_program_started_while_one_is_running_does_nothing(tmp
             super().login()
             # 第一個還在跑的時候，又被啟動一次
             locked_out = FakeBroker(login_error=AssertionError("另一個盤中程式在跑，不該登入"))
-            second.append(intraday.main(connect=lambda secrets: locked_out, today=lambda: DAY, taifex=FakeTaifex()))
+            second.append(intraday.main(connect=lambda secrets: locked_out, now=lambda: at("08:40:00"), taifex=FakeTaifex()))
 
-    assert intraday.main(connect=lambda secrets: _FirstOne(), today=lambda: DAY, taifex=FakeTaifex()) == 0
+    assert intraday.main(connect=lambda secrets: _FirstOne(), now=lambda: at("08:40:00"), taifex=FakeTaifex()) == 0
     assert second == [0]
 
     # 第一個結束之後再啟動：照常登入（這次的登入因網路失敗，`main()` 回 1，下一分鐘再試）
     offline = FakeBroker(login_error=LoginUnavailable("群益登入沒有成功（網路或群益主機），代碼 1108"))
-    assert intraday.main(connect=lambda secrets: offline, today=lambda: DAY, taifex=FakeTaifex()) == 1
+    assert intraday.main(connect=lambda secrets: offline, now=lambda: at("08:40:00"), taifex=FakeTaifex()) == 1

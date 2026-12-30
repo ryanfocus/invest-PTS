@@ -61,6 +61,13 @@
   * **開盤前該查好的資料查不到**（`_Lookups`）：前一交易日的 1 分 K（RSI 暖身）、期交所公布的那一天
     收盤價（昨收，ticket 13，只有條件 1、2 用）、指標商品近月的結算日、下單合約。不中止、行情照記，每分鐘再查，
     查到就從那一刻起照常判斷；到 08:50 還缺就告警一次，講明今天哪些條件判斷不了。
+  * **報價連線斷了**（群益送來斷線代碼，`broker.capital._QUOTE_DROPPED`）：群益不會自己接回來
+    （2026-12-29 00:40 斷在 3033，到 13:20 一筆都沒再來），broker 結束串流（`QuoteUnavailable`），
+    這一輪就此結束、不收工，下一分鐘排程叫醒時重新登入、重新訂閱，照上面的盤中重啟接著做。開著等的話，
+    排程看它「還在跑」就不叫新的，當天剩下的時間都沒有行情。斷線之後一分鐘多就回來，所以通常
+    不到 3 分鐘、不會告警；一直登入不了、一直斷，13:25 出場程式會講盤中程式幾點之後沒有再跑。
+  * **只在 08:40～13:20 之間登入**（`main`）：電腦晚上才開機時，排程補跑之後每分鐘叫醒、一連
+    4 小時 40 分，會跨過午夜。午夜之後那一次日期已經是下一個交易日，登入的話要撐 8 個多小時才開盤。
   * **排程每分鐘叫醒**（ticket 10，`tools/schedule.py`）：這就是失敗時的自動重啟，所以正常結束
     之後也會再被叫醒。今天已經走到結局（心跳記錄寫了「收工了」）就什麼都不做
     （`_finished_earlier`）；今天登入失敗過就不再登入（`login_failed_path`）——網路、群益主機的
@@ -81,8 +88,8 @@
 ## 時間
 
 盤中程式的「現在」**一律取自事件上的時間**，不讀系統時鐘（規格「時間」一節）。
-唯一的例外是「今天是哪一天」：它要在登入之前就知道（非交易日不登入），那時還沒有任何
-事件，所以由 `main()` 在啟動時讀一次系統日期，當參數傳進來。
+唯一的例外是「今天是哪一天」：它要在登入之前就知道（非交易日不登入、08:40 之前與 13:20 之後
+不登入），那時還沒有任何事件，所以由 `main()` 在啟動時讀一次系統時鐘，日期當參數傳進來。
 
 事件上的時間有兩種來源，這裡刻意分開用：
 
@@ -106,7 +113,7 @@ import logging
 import os
 import sys
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Callable, Iterator
 
 import calendar_tw
@@ -129,6 +136,11 @@ from broker import (BUY, SELL, Broker, BrokerError, Clock, ContractInfo,
 from raw_market import RawMarketWriter
 
 logger = logging.getLogger(__name__)
+
+# 盤中程式每天這時啟動（規格「兩支程式」一節）：開盤 08:45 之前登入、訂閱好，累計筆數從開盤前就記
+# （ticket 03）。排程從這時起每分鐘叫醒一次（`tools/schedule.py`）；這之前、進場截止之後被叫醒都不登入
+# （`main`）。
+START = time(8, 40)
 
 # 進場截止（GLOSSARY），盤中程式在那一刻收工（規格「兩支程式」一節）。13:19 那根到這時結束，
 # 照樣交出來；之後的事件不組 K 棒、也不寫進原始行情。時刻是策略常數，定義在策略判斷。
@@ -1507,20 +1519,31 @@ def _send(config: settings.Config, notify: Callable[[str], bool], text: str) -> 
 
 
 def main(*, connect: Callable[[settings.Secrets], Broker] | None = None,
-         today: Callable[[], date] = date.today,
+         now: Callable[[], datetime] = datetime.now,
          taifex: official.Download = official.download) -> int:
     """排程的進入點（ticket 10 建排程）。登入、收行情、判斷進場、13:20 結束。
 
     **這裡是唯一建立真實 broker 與 Discord 連線的地方**：`run()` 不知道自己拿到的是
     真的還是假的，測試因此能在沒有群益元件的機器上跑完整個流程。`connect` 用 `.env` 的帳密
-    建立 broker（預設是群益），`today` 回答今天是哪一天（預設讀系統日期），`taifex` 向期交所查
+    建立 broker（預設是群益），`now` 回答現在幾點（預設讀系統時鐘），`taifex` 向期交所查
     昨收——測試換掉的就是這三個接縫：broker、時間、期交所。
+
+    **只在 08:40～13:20 之間登入**（`START`、`ENTRY_CUTOFF`），其他時間被叫醒什麼都不做。電腦當天
+    08:40 沒開、晚上才開機時，排程補跑那一次之後每分鐘叫醒、一連 4 小時 40 分，會跨過午夜：過了午夜
+    那一次的日期已經是下一個交易日，登入的話要撐著一條連線等 8 個多小時才開盤，中間斷了就賠掉那一天
+    （2026-12-29：00:40 群益斷線，08:40 正常的那一次被當成「已經在跑」略過）。13:20 之後登入也沒有
+    事可做。
     """
     from notifiers import discord
 
-    # 今天是哪一天：**只在這裡讀一次系統時鐘**（見模組說明「時間」）
-    day = today()
+    # 今天是哪一天、現在幾點：**只在這裡讀一次系統時鐘**（見模組說明「時間」）
+    started = now()
+    day = started.date()
     _setup_logging(day)
+    if not START <= started.time() < ENTRY_CUTOFF:
+        logger.info("現在 %s，不在 %s～%s 之間，不登入（電腦晚開機時排程補跑的那幾次也是這樣）",
+                    f"{started:%H:%M:%S}", f"{START:%H:%M}", f"{ENTRY_CUTOFF:%H:%M}")
+        return 0
 
     with _alone() as alone:
         if not alone:

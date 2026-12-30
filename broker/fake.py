@@ -46,6 +46,8 @@ class FakeBroker:
     - `order_delay`：從決定送單到真的送出要多久（真 broker 第一筆委託要先準備下單元件）。假 broker
       的本機時鐘是劇本裡**已經回放過的**最後一個事件的時間，送出的那一刻就是它加上 `order_delay`，
       拿來比委託的期限（`OrderRequest.deadline`）。還沒回放過任何事件時不比。
+    - `stream_error`：劇本放完之後 `events()` 拋出它，而不是結束——群益報價連線斷了的樣子
+      （`QuoteUnavailable`，真 broker 見 `broker.capital._QUOTE_DROPPED`）。
     """
 
     def __init__(
@@ -63,6 +65,7 @@ class FakeBroker:
         fill_queries: Iterable[FillQuery] = (),
         prepare_error: Exception | None = None,
         order_delay: timedelta = timedelta(0),
+        stream_error: Exception | None = None,
     ):
         self._contracts = contracts or {}
         self._events = list(events)
@@ -77,6 +80,8 @@ class FakeBroker:
         self._fill_queries = list(fill_queries)
         self._prepare_error = prepare_error
         self._order_delay = order_delay
+        # 劇本放完之後串流拋出它，而不是結束：群益報價連線斷了（`QuoteUnavailable`）
+        self._stream_error = stream_error
         self._last_event_at: datetime | None = None
         # 準備過下單了沒有（`prepare_orders`）。自動下單關閉時要是 False：準備下單也是下單 API。
         self.prepared = False
@@ -125,6 +130,8 @@ class FakeBroker:
                 self._last_product_price = event.price
             self._last_event_at = event.time
             yield event
+        if self._stream_error is not None:
+            raise self._stream_error
 
     def prepare_orders(self) -> None:
         if self._prepare_error is not None:

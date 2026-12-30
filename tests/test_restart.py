@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from broker import MTX_CODE, TMF_CODE, TX_CODE
+from broker import MTX_CODE, TMF_CODE, TX_CODE, QuoteUnavailable
 from broker.fake import FakeBroker
 from day_script import (DAY, at, clock, counts, make_config, minute, rally, restarted_at,
                         run_day, trade, until)
@@ -205,6 +205,23 @@ def test_after_the_restart_that_reported_it_a_further_restart_stays_quiet():
 # 08:50 起條件 1 每分鐘成立。08:51:40 當掉、08:52:50 重啟的話，08:52 那根在當掉時還沒結束
 # （筆差不知道，不判斷），重啟後 08:54、08:55 各判斷一次。
 _STRONG = rally("08:45", 10) + [trade(at("08:55:00"), 45200)]
+
+
+def test_a_dropped_quote_connection_ends_the_run_and_the_next_wake_up_carries_on():
+    """自動下單打開、加碼上限 3：08:50、08:51 各進一口，08:51:40 群益報價連線斷了（3033）。群益不會
+    自己接回來，所以 broker 結束串流（`QuoteUnavailable`），這一輪就此結束、不收工——心跳沒寫「收工了」，
+    下一分鐘排程叫醒時照常重新登入（12/29 就是程式開著等，排程以為它還在跑，一整天沒有行情）。
+    08:52:50 那一輪接著原來的 2 口，再進 1 口就到上限。"""
+    on = make_config(auto_order_enabled=True, max_position=3)
+    dropped = QuoteUnavailable("報價連線中斷：代碼 3033（Solace Session down），群益不會自己接回來")
+    with pytest.raises(QuoteUnavailable):
+        run_day(until(_STRONG, at("08:51:40")), config=on, stream_error=dropped)
+    assert [e["lots"] for e in _position()["entries"]] == [1, 1]
+
+    second, sent, _ = run_day(restarted_at(_STRONG, at("08:52:50")), config=on)
+
+    assert [o.lots for o in second.orders] == [1]
+    assert [m.splitlines()[2] for m in sent] == ["累計：多單 3 口，均價 45166.67"]
 
 
 def test_after_a_restart_the_lots_and_product_on_file_carry_on_even_if_the_settings_changed():

@@ -100,9 +100,9 @@ _LOGIN_TRY_AGAIN_LATER = frozenset({
 _LOGIN_ALREADY = 2003           # SK_WARNING_LOGIN_ALREADY：ID已登入，無需重覆登入
 _CERT_VERIFIED_ALREADY = 2005   # SK_WARNING_CERT_VERIFIED_ALREADY：驗章已過，無需重覆驗章
 
-# 報價連線斷了的代碼（文件 4-4-a、6 代碼表）。斷了之後成交與筆數都不會再來，時鐘照樣每秒
-# 一個：盤中程式靠它發現報價中斷並告警（規格第 53 條）。這裡只記 log——斷線之後群益會不會
-# 自己重連、要不要由程式重新訂閱，文件沒寫，待實機觀察（ticket 09 Comments）。
+# 報價連線斷了的代碼（文件 4-4-a、6 代碼表）。斷了之後成交與筆數都不會再來，群益也不會自己接回來：
+# 2026-12-29 00:40 斷在 3033，到 13:20 一筆都沒有再收到（ticket 09 Comments）。所以 `events()` 收到它
+# 就結束串流（`QuoteUnavailable`）：盤中程式這一輪結束，下一分鐘排程叫醒時重新登入、重新訂閱。
 _QUOTE_DROPPED = {3002: "斷線", 3021: "網路異常", 3022: "Solace 底層錯誤",
                   3033: "Solace Session down"}
 
@@ -261,14 +261,16 @@ class _QuoteEvents:
         # 1 分 K 歷史：一次只查一天，收齊（OnKLineComplete）之前不送下一個查詢
         self.kline_rows: list[str] = []
         self.kline_done = False
+        # 報價連線斷了：群益講的代碼與意思。`events()` 交完已經收到的行情就結束串流
+        self.dropped = ""
 
     def OnConnection(self, nKind, nCode):
         if nKind == _STOCKS_READY:
             self.stocks_ready = True
         elif nKind in _QUOTE_DROPPED:
             # 不在這裡呼叫群益的函式查訊息（文件 4-4-a 備註：事件裡不要做連線相關的動作）
-            logger.warning("報價連線中斷：代碼 %s（%s），nCode %s", nKind, _QUOTE_DROPPED[nKind],
-                           nCode)
+            self.dropped = f"報價連線中斷：代碼 {nKind}（{_QUOTE_DROPPED[nKind]}）"
+            logger.warning("%s，nCode %s", self.dropped, nCode)
 
     def OnNotifyCommodityListWithTypeNo(self, sMarketNo, bstrCommodityData):
         # 清單很長（實測 46 萬字元），會分多次送來，全部接完再一起解析
@@ -602,7 +604,8 @@ class CapitalBroker:
         另外每跨過本機時鐘的一個整秒產生一個 `Clock`：群益沒有每秒一次的事件
         （`OnTimer` 每分鐘一次），而 13:20 收工、報價中斷偵測在沒有成交時也要知道現在幾點。
 
-        訂閱不起來是 `QuoteUnavailable`，在交出第一個事件之前。
+        訂閱不起來是 `QuoteUnavailable`，在交出第一個事件之前。報價連線斷了（`_QUOTE_DROPPED`）
+        也是 `QuoteUnavailable`：已經收到的行情照樣交出去，之後串流就結束——群益不會自己接回來。
         """
         if self._center is None:
             raise QuoteUnavailable("尚未登入")
@@ -639,6 +642,8 @@ class CapitalBroker:
                 yield Clock(now)
             while self._quote_events.market:
                 yield self._quote_events.market.popleft()
+            if self._quote_events.dropped:
+                raise QuoteUnavailable(f"{self._quote_events.dropped}，群益不會自己接回來")
             time.sleep(self._pump_interval)
 
     # --- 下單 ---
