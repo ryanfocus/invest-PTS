@@ -237,8 +237,9 @@ def test_a_restart_that_comes_up_only_after_1320_does_not_hide_that_the_morning_
 
 
 def test_a_first_start_after_1320_is_reported_as_not_having_run_today():
-    """今天第一次啟動就已經 13:22（電腦晚開機、排程補跑）：它沒有判斷過任何一分鐘。"""
-    _intraday([Clock(at("13:22:00"))])
+    """今天第一次啟動在 13:20 前一刻（電腦晚開機、排程補跑），登入、訂閱完第一個時鐘已經過了進場截止：
+    它沒有判斷過任何一分鐘。（13:20 之後被叫醒的根本不登入，`intraday.main`。）"""
+    _intraday([Clock(at("13:20:05"))])
 
     _, sent = _exit()
     assert [m.splitlines()[0] for m in sent] == ["【要你處理】PTS 盤中程式今天沒有跑"]

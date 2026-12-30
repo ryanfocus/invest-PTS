@@ -132,7 +132,7 @@ import strategy
 import taifex as official
 from broker import (BUY, SELL, Broker, BrokerError, Clock, ContractInfo,
                     FillUnknown, LoginFailed, OrderFailed, OrderRequest, PastDeadline,
-                    ProductTrade, IndicatorTrade, IndicatorTradeCounts)
+                    ProductTrade, QuoteUnavailable, IndicatorTrade, IndicatorTradeCounts)
 from raw_market import RawMarketWriter
 
 logger = logging.getLogger(__name__)
@@ -391,6 +391,11 @@ def run(broker: Broker, config: settings.Config, *, today: date,
                 state = indicators.add_counts(state, event)
             elif isinstance(event, ProductTrade):
                 trading.product_price = event.price
+    except QuoteUnavailable:
+        if local_now is not None:
+            # 串流途中斷線（群益不會自己接回來）：這一輪結束，下一輪從斷的那一刻接著算中斷
+            watch.dropped()
+        raise
     finally:
         raw.close()
 
@@ -1249,8 +1254,9 @@ class _QuoteWatch:
     （規格第 53 條）。
 
     看兩路：指標商品的即時成交（K 棒與盯價用）與累計成交筆數（筆差用）。少了任何一路，判斷就缺
-    一條腿，所以從**比較早斷的那一路**算起。群益 broker 斷線時時鐘事件照樣每秒來（它是訊息
-    幫浦自己產生的），所以中斷看得出來；整個程式卡住的話連時鐘都沒有，那是心跳記錄的事。
+    一條腿，所以從**比較早斷的那一路**算起。報價停了、群益卻沒送斷線代碼時，時鐘事件照樣每秒來
+    （它是訊息幫浦自己產生的），所以中斷看得出來；送了斷線代碼的話這一輪就結束了（見最後一點）。
+    整個程式卡住的話連時鐘都沒有，那是心跳記錄的事。
 
     中斷期間不進場分兩半：
 
@@ -1279,10 +1285,18 @@ class _QuoteWatch:
     今天還沒收到任何成交時照舊算中斷：開盤時就斷線與臨時休市分不出來，照樣告警（規格第 40、53 條）。
 
     一次中斷只算一次；恢復之後再斷，是新的一次。每一次都寫 log、都取消等待中的突破進場，但**一天只發
-    第一則 Discord**：使用者盤中在外面，碰不到這台電腦，同一天再收到幾則也做不了什麼。
+    第一則 Discord**：使用者盤中在外面，碰不到這台電腦，同一天再收到幾則也做不了什麼。「今天發過了」
+    寫成檔（`outage_sent_path`）：斷線之後重啟是常態（下一點），放在記憶體裡的話每一輪都可能再發一則。
+
+    **斷線之後跨重啟接著算。** 群益送來斷線代碼時 broker 結束串流，這一輪就此結束、下一分鐘重新登入
+    （`broker.capital._QUOTE_DROPPED`）。斷了又斷的話每一輪都活不到 3 分鐘，各算各的就永遠不告警——
+    之後恢復、13:20 照常收工，13:25 出場程式也不會講，一整個早上沒有行情卻沒有任何訊息。所以斷線結束的
+    那一輪記下這次中斷從幾點開始（`dropped`、`quotes_down_path`），下一輪從那時算起；收到即時行情就刪掉，
+    這次中斷結束了。一般的當機重啟不寫它，照舊從這一輪的第一個時鐘算起。
     """
 
     def __init__(self, today: date, indicator: str):
+        self._today = today
         self._indicator = indicator
         # 從日盤開盤算起；盤中程式在進場截止就收工，偵測也就做到那時
         self._open = datetime.combine(today, calendar_tw.DAY_SESSION_OPEN)
@@ -1293,14 +1307,18 @@ class _QuoteWatch:
         self._total: int | None = None              # 最後一次的累計成交筆數（買進＋賣出）
         self._total_changed_at: datetime | None = None
         self._alerted_at: datetime | None = None
-        self._reported = False
+        self._reported = state_files.read_marker(outage_sent_path(today)) is not None
+        # 前一輪斷線時記下的「這次中斷從幾點開始」；收到即時行情就作廢（`_back`）
+        self._down_before = _read_quotes_down(today)
 
     def on_trade(self, t: datetime) -> None:
         """即時收到一筆指標商品成交。"""
         self._trade_at = t
+        self._back()
 
     def on_counts(self, event: IndicatorTradeCounts) -> None:
         """收到一次累計成交筆數。"""
+        self._back()
         total = event.buy_count + event.sell_count
         if total != self._total:
             self._total, self._total_changed_at = total, event.time
@@ -1321,6 +1339,8 @@ class _QuoteWatch:
             return None
         self._alerted_at = now
         notify, self._reported = not self._reported, True
+        if notify:
+            _write_outage_sent(self._today, now)
         logger.error("%s報價中斷超過 %d 分鐘：最後的即時成交 %s，最後的累計成交筆數 %s%s",
                      messages.product_text(self._indicator), _OUTAGE_ALERT.seconds // 60,
                      self._trade_at, self._counts_at,
@@ -1330,10 +1350,33 @@ class _QuoteWatch:
                                              counts_at=self._counts_at, outage=_OUTAGE_ALERT),
                        notify)
 
+    def dropped(self) -> None:
+        """群益報價斷線，這一輪就要結束：記下這次中斷從幾點開始，下一輪接著算。"""
+        if self._started is None:
+            return
+        since = self._down_since()
+        try:
+            state_files.write_marker(quotes_down_path(self._today), since.isoformat())
+        except Exception as exc:  # noqa: BLE001
+            logger.error("斷線記錄寫不進 %s（%s: %s）：下一輪報價中斷從它自己啟動時算起",
+                         quotes_down_path(self._today), type(exc).__name__, exc)
+            return
+        logger.info("報價斷線，記下這次中斷從 %s 開始：下一輪接著算", f"{since:%H:%M:%S}")
+
+    def _back(self) -> None:
+        """收到即時行情：前一輪斷線記下的那次中斷結束了。"""
+        if self._down_before is None:
+            return
+        self._down_before = None
+        with contextlib.suppress(OSError):
+            os.remove(quotes_down_path(self._today))
+
     def _down_since(self) -> datetime:
         """報價從什麼時候開始算斷了：兩路裡比較早斷的那一路；兩路都好好的就是最近一次收到的時刻。
-        不早於開盤與這一輪的第一個時鐘（晚啟動、重啟之前的空白是心跳記錄的事）。"""
-        floor = max(self._open, self._started)
+        不早於開盤與這一輪的第一個時鐘（晚啟動、重啟之前的空白是心跳記錄的事）——前一輪斷線結束時
+        例外：從那次中斷開始的時刻算起（`dropped`）。"""
+        floor = max(self._open,
+                    self._started if self._down_before is None else self._down_before)
         since = floor if self._counts_at is None else max(floor, self._counts_at)
         if self._trade_at is None:
             return floor
@@ -1341,6 +1384,37 @@ class _QuoteWatch:
                 and self._total_changed_at > self._trade_at + _COUNTS_LAG):
             since = min(since, max(floor, self._trade_at))   # 有成交、沒收到
         return since
+
+
+def quotes_down_path(day: date) -> str:
+    """那個交易日的斷線記錄：前一輪盤中程式因群益報價斷線結束時，那次中斷從幾點開始（`_QuoteWatch`）。"""
+    return state_files.daily("quotes-down", day)
+
+
+def _read_quotes_down(day: date) -> datetime | None:
+    """斷線記錄的時刻；沒有、讀不懂都是 None（照舊從這一輪的第一個時鐘算，只是晚一點告警）。"""
+    text = state_files.read_marker(quotes_down_path(day))
+    if text is None:
+        return None
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        logger.warning("斷線記錄 %s 讀不懂（%s），報價中斷從這一輪啟動時算起", quotes_down_path(day), text)
+        return None
+
+
+def outage_sent_path(day: date) -> str:
+    """那個交易日的報價中斷告警發過了沒（一天只發第一則，`_QuoteWatch`）。存在就是發過。"""
+    return state_files.daily("outage-sent", day)
+
+
+def _write_outage_sent(day: date, now: datetime) -> None:
+    """寫不進去只記 log：照樣發這一則，代價是重啟之後可能再發一則。"""
+    try:
+        state_files.write_marker(outage_sent_path(day), f"{now:%Y/%m/%d %H:%M:%S} 發了報價中斷告警")
+    except Exception as exc:  # noqa: BLE001
+        logger.error("報價中斷告警的記錄寫不進 %s（%s: %s）：重啟之後可能再發一則",
+                     outage_sent_path(day), type(exc).__name__, exc)
 
 
 @dataclass(frozen=True)

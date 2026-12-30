@@ -79,7 +79,6 @@ _NAMESPACE = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 
 # 盤中程式 08:40 啟動（`intraday.START`：它自己也只在這之後登入）。出場程式 13:25（`handoff.EXIT_START`）：
 # 13:20 進場截止之後、券商 13:30 當沖強平之前（ADR-0002）。
-INTRADAY_START = intraday.START
 
 
 @dataclass(frozen=True)
@@ -101,10 +100,10 @@ class Task:
 _INTRADAY_TIME_LIMIT = timedelta(hours=14)
 
 TASKS = (
-    Task(name="PTS 盤中程式", program="intraday", start=INTRADAY_START,
+    Task(name="PTS 盤中程式", program="intraday", start=intraday.START,
          restart_until=strategy.ENTRY_CUTOFF, needs_network=True,
          time_limit=_INTRADAY_TIME_LIMIT,
-         description=(f"PTS 盤中程式。每天 {INTRADAY_START:%H:%M} 起每分鐘叫醒一次，到"
+         description=(f"PTS 盤中程式。每天 {intraday.START:%H:%M} 起每分鐘叫醒一次，到"
                       f" {strategy.ENTRY_CUTOFF:%H:%M} 進場截止為止；已經在跑就不啟動新的，"
                       "當掉之後一分鐘內就會回來。是不是交易日由程式自己判斷。"
                       "由 tools/schedule.py 建立。")),

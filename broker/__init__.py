@@ -73,10 +73,12 @@ class ProductListUnavailable(BrokerError):
 
 
 class QuoteUnavailable(BrokerError):
-    """行情訂閱不起來（報價主機連不上、群益拒絕訂閱）。訊息講得出是哪一步、群益怎麼說。
+    """行情收不到：訂閱不起來（報價主機連不上、群益拒絕訂閱），或收到一半報價連線斷了。訊息講得出
+    是哪一步、群益怎麼說。
 
     少了任何一路，那天的判斷就缺一條腿（沒有筆差或沒有成交價），所以不是安靜地少一種
-    事件，而是在開始收行情之前就失敗。
+    事件，而是在開始收行情之前就失敗。收到一半斷了也一樣不安靜：群益不會自己接回來（ticket 09，
+    2026-12-29），串流就此結束，盤中程式這一輪結束、由排程下一分鐘重新登入。
     """
 
 
@@ -351,7 +353,8 @@ class Broker(Protocol):
     def events(self, indicator: str, product: str) -> Iterator[MarketEvent]:
         """訂閱指標商品 `indicator` 與交易商品 `product`（報價代碼），依序產生行情事件。
 
-        真 broker 的串流不會自己結束，由呼叫端在 13:20 停止取用。
+        真 broker 的串流不會自己結束，由呼叫端在 13:20 停止取用；只有報價連線斷了會以
+        `QuoteUnavailable` 結束（已經收到的事件先交完）。
         """
 
     def prepare_orders(self) -> None:

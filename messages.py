@@ -273,7 +273,7 @@ def quote_outage(*, at: datetime, indicator: str, trade_at: datetime | None,
 
     **不叫使用者做任何事**，所以沒有【要你處理】：使用者盤中在外面，碰不到這台電腦，「檢查網路」
     「關掉盤中程式再重新執行」都做不到。部位照常了結，不靠報價。群益送來斷線代碼時程式自己結束這一輪、
-    由排程重新登入（ticket 09，2026-12-30），所以會走到這則的是沒有斷線代碼、報價卻停了的情況。
+    由排程重新登入（ticket 09，2026-12-30）；斷了又斷、跨幾輪累計滿 3 分鐘也發這則。
     一天只發第一則（`intraday._QuoteWatch`），所以講明之後再斷不另外通知。
     """
     trade_text = "今天還沒有" if trade_at is None else f"{trade_at:%H:%M:%S}"

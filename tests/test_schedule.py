@@ -14,6 +14,7 @@ from datetime import date, datetime
 
 import pytest
 
+import intraday
 import paths
 import scheduled
 from conftest import REPO_ROOT
@@ -174,6 +175,10 @@ def _hours(duration: str) -> float:
     return int(match.group(1) or 0) + int(match.group(2) or 0) / 60
 
 
+def _hours_of(t) -> float:
+    return t.hour + t.minute / 60
+
+
 def test_an_intraday_run_is_not_killed_before_the_1320_cutoff(venv):
     """執行上限是從**這一個**盤中程式啟動時算的。它只在 08:40～13:20 登入，一輪最長 4 小時 40 分。
     上限比這短的話，工作排程器會在盤中把它砍掉：等待中的突破進場丟了（規格第 48 條，不恢復），
@@ -183,8 +188,9 @@ def test_an_intraday_run_is_not_killed_before_the_1320_cutoff(venv):
     「已經在跑就不啟動新的」才不會讓隔天整天都叫不醒。"""
     task = _install(venv).definitions[INTRADAY]
     limit = _hours(task.find("t:Settings/t:ExecutionTimeLimit", _NS).text)
-    from_start_to_cutoff = (13 + 20 / 60) - (8 + 40 / 60)
-    from_cutoff_to_next_open = (24 - (13 + 20 / 60)) + (8 + 40 / 60)
+    start, cutoff = _hours_of(intraday.START), _hours_of(intraday.ENTRY_CUTOFF)
+    from_start_to_cutoff = cutoff - start
+    from_cutoff_to_next_open = 24 - cutoff + start
     assert from_start_to_cutoff < limit < from_cutoff_to_next_open
 
 

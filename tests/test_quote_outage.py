@@ -9,10 +9,12 @@
 import logging
 from datetime import timedelta
 
-from broker import MTX_CODE
+import pytest
+
+from broker import MTX_CODE, QuoteUnavailable
 from broker.fake import FakeBroker
 from day_script import (PREVIOUS_DAY, at, clock, counts, make_config, minute, product_trade,
-                        rally, run_day, trade)
+                        rally, replayed, run_day, trade, until)
 
 def _run(events, *, config=None, **broker_options) -> tuple[FakeBroker, list[str]]:
     """跑一天（`run_day`，預設自動下單打開），回傳 (broker, 發出的訊息)。"""
@@ -311,3 +313,55 @@ def test_a_gap_inside_one_minute_leaves_the_next_bar_whole():
     _, sent = _run(events, config=make_config())
     assert [m.splitlines()[-1] for m in sent] == [
         "2026/11/09 08:50:00", "2026/11/09 08:57:00", "2026/11/09 08:58:00"]
+
+
+# --- 斷線之後每一輪都活不久：跨重啟接著算（ticket 09，2026-12-30）---
+
+
+def _restart(at_: str, events: list) -> list:
+    """`at_` 重啟的這一輪：先一個本機時鐘，接著群益回補的今天的成交（`replayed`），然後是 `events`。"""
+    return [clock(at(at_))] + replayed(_MORNING) + events
+
+
+_MORNING = until(rally("08:45", 6), at("08:50:30"))
+_DROPPED = QuoteUnavailable("報價連線中斷：代碼 3033（Solace Session down），群益不會自己接回來")
+
+
+def test_quotes_that_keep_dropping_across_restarts_are_reported_after_three_minutes():
+    """群益報價連線斷了，盤中程式就結束這一輪、下一分鐘重新登入（`CapitalBroker.events()`）。斷了又斷，
+    每一輪都活不到 3 分鐘：各算各的話永遠不告警，一整個早上沒有行情卻沒有任何訊息（之後恢復、13:20 照常
+    收工的話，13:25 出場程式也不會講）。所以斷線結束的那一輪記下「行情從幾點開始沒來」，下一輪從那時
+    接著算：08:50:30 斷線（最後的筆數 08:50:20），08:51:30、08:53:30 兩輪都只有時鐘，08:53:30 那一輪
+    一起來就已經滿 3 分鐘，告警。"""
+    with pytest.raises(QuoteUnavailable):
+        run_day(_MORNING + [clock(at("08:50:30"))], stream_error=_DROPPED)
+    with pytest.raises(QuoteUnavailable):
+        run_day(_restart("08:51:30", _silence("08:51:40", "08:52:30")), stream_error=_DROPPED)
+    _, sent, _ = run_day(_restart("08:53:30", _silence("08:53:40", "08:55:00")))
+
+    assert [m.splitlines()[-1] for m in sent if m.startswith(_OUTAGE)] == ["2026/11/09 08:53:30"]
+
+
+def test_once_quotes_come_back_an_earlier_drop_no_longer_counts():
+    """08:50:30 斷線，08:51:30 重啟之後行情照常，09:00 那一輪當掉（不是斷線）、09:05 才重啟。
+    08:50:30 那次斷線在 08:51:30 行情回來時就結束了：09:05 重啟之前的空白是當機（心跳記錄的事），
+    不是從 08:50 斷到現在。3 分鐘照舊從這一輪的第一個時鐘算起，09:07:30 之前不告警。"""
+    with pytest.raises(QuoteUnavailable):
+        run_day(_MORNING + [clock(at("08:50:30"))], stream_error=_DROPPED)
+    _, sent, _ = run_day(_restart("08:51:30", rally("08:51", 9, open_=45160)))
+    assert _OUTAGE not in _heads(sent)
+
+    _, sent, _ = run_day(_restart("09:05:00", _silence("09:05:10", "09:07:30")))
+    assert _OUTAGE not in _heads(sent)
+
+
+def test_only_the_first_outage_of_the_day_is_sent_even_across_restarts():
+    """一天只發第一則 Discord（規格第 53 條）。斷線之後重啟是常態了，「今天發過了」放在記憶體裡的話，
+    每重啟一次就可能再發一則。08:46:40 起斷了 3 分鐘以上、發了一則，08:52 當掉；09:00 重啟之後又斷了
+    3 分鐘以上：寫 log，不再發。"""
+    _, sent, _ = run_day(rally("08:45", 2) + _silence("08:46:40", "08:52:00"))
+    assert [m.splitlines()[-1] for m in sent if m.startswith(_OUTAGE)] == ["2026/11/09 08:49:20"]
+
+    _, sent, _ = run_day([clock(at("09:00:00"))] + replayed(rally("08:45", 2))
+                         + _silence("09:00:10", "09:04:00"))
+    assert _OUTAGE not in _heads(sent)
